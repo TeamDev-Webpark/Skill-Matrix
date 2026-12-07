@@ -26,7 +26,18 @@ export interface Question {
   points: number; partial?: boolean; shuffle?: boolean; explanation: string;
 }
 export type CourseStatus = 'draft' | 'published' | 'archived';
+/** ข้อมูลตามกฎหมายส่งเสริมการพัฒนาฝีมือแรงงาน (กพร.) ของหลักสูตร */
+export type TrainingKind = 'upskill' | 'reskill' | 'pre-employment' | 'general';
+export type DsdStatus = 'none' | 'applied' | 'approved';
+export const TRAINING_KINDS: Record<TrainingKind, string> = { upskill: 'ฝึกยกระดับฝีมือแรงงาน', reskill: 'ฝึกเปลี่ยนสาขาอาชีพ', 'pre-employment': 'ฝึกเตรียมเข้าทำงาน', general: 'อบรมทั่วไป (ไม่นับตามกฎหมาย)' };
+export const DSD_STATUS: Record<DsdStatus, string> = { none: 'ยังไม่ยื่น', applied: 'ยื่นขอความเห็นชอบแล้ว', approved: 'กรมฯ เห็นชอบแล้ว' };
+export interface CourseLegal {
+  kind: TrainingKind; hours: number;               // hours 0 = คำนวณจากความยาวบทเรียน
+  provider: 'in-house' | 'external';              // จัดเอง / จ้างจัด
+  dsdStatus: DsdStatus; dsdNo?: string; dsdDate?: string; trainerName?: string;
+}
 export interface Course {
+  legal?: CourseLegal; timeLimitMin?: number;      // timeLimitMin: เวลาทำข้อสอบ (นาที) 0/ว่าง = ไม่จำกัด
   id: string; code: string; title: string; description: string; category: string;
   department: string;                              // 'ALL' = ทุกแผนก
   wiCode?: string; skillType?: string;             // สกิล (W/I + ประเภท) ที่หลักสูตรนี้ช่วยยกระดับ
@@ -41,14 +52,15 @@ export interface Course {
   createdAt: string; updatedAt: string; updatedBy: string;
 }
 export type EnrollmentStatus = 'in-progress' | 'pending-chief' | 'certified' | 'returned' | 'locked';
-export interface Attempt { at: string; score: number; correct: number; total: number; passed: boolean; points?: number; totalPoints?: number }
+export interface Attempt { at: string; score: number; correct: number; total: number; passed: boolean; points?: number; totalPoints?: number; durationSec?: number; timedOut?: boolean }
 export interface LmsEvent { at: string; actor: string; action: string; note?: string }
 export interface Enrollment {
   id: string; courseId: string; courseVersion: number;
   employeeId: string; employeeName: string; department: string;
   source: 'self' | 'assigned'; assignedBy?: string; dueDate?: string;
   enrolledAt: string; status: EnrollmentStatus;
-  lessonDone: Record<string, { at: string; checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number }>;
+  lessonDone: Record<string, { at: string; checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number; studySeconds?: number }>;
+  examStartedAt?: string;                          // เวลาเริ่มทำแบบทดสอบรอบที่ค้างอยู่ (กันรีเฟรชแล้วเวลาเริ่มใหม่)
   attempts: Attempt[]; attemptsResetAt: number;    // นับความพยายามหลังรีเซ็ตจาก index นี้
   passedAt?: string;
   chiefName?: string; chiefRemark?: string; chiefReviewedAt?: string;
@@ -142,7 +154,7 @@ export function lessonUnlocked(c: Course, e: Enrollment, index: number) {
   if (!c.sequential || index === 0) return true;
   return !!e.lessonDone[c.lessons[index - 1].id];
 }
-export function completeLesson(s: LmsState, enrollmentId: string, lessonId: string, info: { checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number } = {}, now = new Date()): LmsState {
+export function completeLesson(s: LmsState, enrollmentId: string, lessonId: string, info: { checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number; studySeconds?: number } = {}, now = new Date()): LmsState {
   const e = find(s, enrollmentId); const c = e && course(s, e.courseId);
   if (!e || !c) throw new Error('ไม่พบการลงทะเบียน');
   if (!['in-progress', 'returned'].includes(e.status)) throw new Error('สถานะนี้เรียนบทเรียนเพิ่มไม่ได้');
@@ -204,46 +216,81 @@ export function gradeExam(questions: Question[], answers: Record<string, Answer>
   const correct = questions.filter(q => gradeQuestion(q, answers[q.id]) === q.points).length;
   return { correct, total: questions.length, points, totalPoints, score: totalPoints ? Math.round((points / totalPoints) * 100) : 0 };
 }
-export function submitExam(s: LmsState, enrollmentId: string, answers: Record<string, Answer>, now = new Date()): { state: LmsState; attempt: Attempt } {
+/** ชั่วโมงอบรมของหลักสูตร: ใช้ค่าที่ Admin กรอก ถ้าไม่กรอกคิดจากความยาวบทเรียนรวม */
+export function courseHours(c: Pick<Course, 'legal' | 'lessons'>) {
+  if (c.legal && c.legal.hours > 0) return c.legal.hours;
+  return Math.round(c.lessons.reduce((n, l) => n + l.durationMin, 0) / 60 * 10) / 10;
+}
+export const studySecondsTotal = (e: Enrollment) => Object.values(e.lessonDone).reduce((n, l) => n + (l.studySeconds ?? 0), 0);
+
+/** เริ่มทำแบบทดสอบ: บันทึกเวลาเริ่มไว้ในข้อมูล (รีเฟรชหน้าแล้วเวลายังนับต่อ) */
+export function startExam(s: LmsState, enrollmentId: string, now = new Date(), opts: { cooldownMin?: number } = {}): LmsState {
   const e = find(s, enrollmentId); const c = e && course(s, e.courseId);
   if (!e || !c) throw new Error('ไม่พบการลงทะเบียน');
   if (!['in-progress', 'returned'].includes(e.status)) throw new Error('สถานะนี้สอบไม่ได้');
   if (!allLessonsDone(c, e)) throw new Error('ต้องเรียนครบทุกบทเรียนก่อนสอบ');
   if (attemptsUsed(e) >= c.maxAttempts) throw new Error('ใช้สิทธิ์สอบครบแล้ว ให้ติดต่อหัวหน้าหรือผู้ดูแลระบบเพื่อปลดล็อก');
+  const wait = cooldownLeftMin(e, opts.cooldownMin ?? 0, now);
+  if (wait > 0) throw new Error(`ต้องรออีก ${wait} นาทีจึงสอบซ้ำได้`);
+  if (e.examStartedAt) return s;
+  return patch(s, enrollmentId, x => ({ ...x, examStartedAt: now.toISOString(), events: [...x.events, ev(x.employeeName, 'เริ่มทำแบบทดสอบ', c.timeLimitMin ? `จำกัดเวลา ${c.timeLimitMin} นาที` : undefined, now)] }));
+}
+/** นาทีที่ต้องรอก่อนสอบซ้ำ (หลังสอบไม่ผ่าน) */
+export function cooldownLeftMin(e: Enrollment, cooldownMin: number, now = new Date()) {
+  const last = e.attempts.slice(e.attemptsResetAt).at(-1);
+  if (!last || last.passed || cooldownMin <= 0) return 0;
+  return Math.max(0, Math.ceil((new Date(last.at).getTime() + cooldownMin * 60000 - now.getTime()) / 60000));
+}
+export function examDeadline(c: Course, e: Enrollment) {
+  return c.timeLimitMin && c.timeLimitMin > 0 && e.examStartedAt ? new Date(e.examStartedAt).getTime() + c.timeLimitMin * 60000 : undefined;
+}
+export function submitExam(s: LmsState, enrollmentId: string, answers: Record<string, Answer>, now = new Date(), opts: { timedOut?: boolean; cooldownMin?: number } = {}): { state: LmsState; attempt: Attempt } {
+  const e = find(s, enrollmentId); const c = e && course(s, e.courseId);
+  if (!e || !c) throw new Error('ไม่พบการลงทะเบียน');
+  if (!['in-progress', 'returned'].includes(e.status)) throw new Error('สถานะนี้สอบไม่ได้');
+  if (!allLessonsDone(c, e)) throw new Error('ต้องเรียนครบทุกบทเรียนก่อนสอบ');
+  if (attemptsUsed(e) >= c.maxAttempts) throw new Error('ใช้สิทธิ์สอบครบแล้ว ให้ติดต่อหัวหน้าหรือผู้ดูแลระบบเพื่อปลดล็อก');
+  const wait = e.examStartedAt ? 0 : cooldownLeftMin(e, opts.cooldownMin ?? 0, now);
+  if (wait > 0) throw new Error(`ต้องรออีก ${wait} นาทีจึงสอบซ้ำได้`);
+  // เกินเวลา (เผื่อ 60 วินาที) = หมดเวลา: ตรวจเท่าที่ตอบไว้ ข้อที่ไม่ได้ตอบนับเป็นผิด
+  const deadline = examDeadline(c, e);
+  const timedOut = !!opts.timedOut || (deadline !== undefined && now.getTime() > deadline + 60000);
   const exam = buildExam(c, e);
-  if (exam.some(q => !isAnswered(q, answers[q.id]))) throw new Error('ตอบให้ครบทุกข้อก่อนส่ง');
+  if (!timedOut && exam.some(q => !isAnswered(q, answers[q.id]))) throw new Error('ตอบให้ครบทุกข้อก่อนส่ง');
   const g = gradeExam(exam, answers);
-  const attempt: Attempt = { at: now.toISOString(), score: g.score, correct: g.correct, total: g.total, passed: g.score >= c.passScore, points: g.points, totalPoints: g.totalPoints };
+  const durationSec = e.examStartedAt ? Math.max(0, Math.round((Math.min(now.getTime(), deadline ?? now.getTime()) - new Date(e.examStartedAt).getTime()) / 1000)) : undefined;
+  const attempt: Attempt = { at: now.toISOString(), score: g.score, correct: g.correct, total: g.total, passed: g.score >= c.passScore, points: g.points, totalPoints: g.totalPoints, ...(durationSec !== undefined ? { durationSec } : {}), ...(timedOut ? { timedOut: true } : {}) };
   const used = attemptsUsed(e) + 1;
   const state = patch(s, enrollmentId, x => ({
-    ...x, attempts: [...x.attempts, attempt],
+    ...x, attempts: [...x.attempts, attempt], examStartedAt: undefined,
     status: attempt.passed ? 'pending-chief' : used >= c.maxAttempts ? 'locked' : x.status,
     passedAt: attempt.passed ? now.toISOString() : x.passedAt,
-    events: [...x.events, ev(x.employeeName, attempt.passed ? 'สอบผ่านและส่งให้หัวหน้ารับรอง' : 'สอบไม่ผ่าน', `${g.score}% (${g.correct}/${g.total}) ครั้งที่ ${used}/${c.maxAttempts}`, now)],
+    events: [...x.events, ev(x.employeeName, attempt.passed ? 'สอบผ่านและส่งให้หัวหน้ารับรอง' : 'สอบไม่ผ่าน', `${g.score}% (${g.correct}/${g.total}) ครั้งที่ ${used}/${c.maxAttempts}${timedOut ? ' · หมดเวลา' : ''}`, now)],
   }));
   return { state, attempt };
 }
 
 /* ---------- Chief รับรองผล / ปลดล็อก ---------- */
-export function nextCertificateNo(s: LmsState, now = new Date()) {
+export function nextCertificateNo(s: LmsState, now = new Date(), prefix = 'CERT') {
   const year = bkkDate(now).slice(0, 4);
   // ต่อจากเลขสูงสุด (ไม่ใช้การนับจำนวน) เลขจึงไม่ซ้ำแม้ลำดับเดิมมีช่องว่าง
-  const last = Math.max(0, ...s.enrollments.filter(e => e.certificateNo?.startsWith(`CERT-${year}-`)).map(e => Number(e.certificateNo!.slice(10)) || 0));
-  return `CERT-${year}-${String(last + 1).padStart(4, '0')}`;
+  const mark = `-${year}-`;
+  const last = Math.max(0, ...s.enrollments.filter(e => e.certificateNo?.startsWith(`${prefix}${mark}`)).map(e => Number(e.certificateNo!.slice(e.certificateNo!.indexOf(mark) + mark.length)) || 0));
+  return `${prefix}${mark}${String(last + 1).padStart(4, '0')}`;
 }
-export function certifyResult(s: LmsState, role: Role, chief: { name: string; reportIds: string[] }, enrollmentId: string, approve: boolean, remark: string, now = new Date()): LmsState {
+export function certifyResult(s: LmsState, role: Role, chief: { name: string; reportIds: string[] }, enrollmentId: string, approve: boolean, remark: string, now = new Date(), prefix = 'CERT'): LmsState {
   if (role !== 'chief') throw new Error('เฉพาะหัวหน้างานที่รับรองผลการเรียนได้');
   const e = find(s, enrollmentId); const c = e && course(s, e.courseId);
   if (!e || !c || e.status !== 'pending-chief' || !chief.reportIds.includes(e.employeeId)) throw new Error('ไม่พบผลการเรียนที่รอรับรองของลูกทีมตรงของคุณ');
   if (!approve && !remark.trim()) throw new Error('ระบุเหตุผลที่ส่งกลับให้ทบทวน');
   const today = bkkDate(now);
   if (approve) {
-    const no = nextCertificateNo(s, now);
+    const no = nextCertificateNo(s, now, prefix);
     return patch(s, enrollmentId, x => ({ ...x, status: 'certified', chiefName: chief.name, chiefRemark: remark.trim(), chiefReviewedAt: now.toISOString(), certificateNo: no, certifiedAt: now.toISOString(),
       expiryDate: c.validityMonths > 0 ? addMonths(today, c.validityMonths) : undefined, events: [...x.events, ev(chief.name, 'รับรองผลการเรียน', `ออกใบรับรอง ${no}`, now)] }));
   }
   // ส่งกลับ: รีเซ็ตสิทธิ์สอบ และให้ทบทวนบทเรียนใหม่ทั้งหมด
-  return patch(s, enrollmentId, x => ({ ...x, status: 'returned', lessonDone: {}, attemptsResetAt: x.attempts.length, passedAt: undefined, chiefName: chief.name, chiefRemark: remark.trim(), chiefReviewedAt: now.toISOString(),
+  return patch(s, enrollmentId, x => ({ ...x, status: 'returned', lessonDone: {}, examStartedAt: undefined, attemptsResetAt: x.attempts.length, passedAt: undefined, chiefName: chief.name, chiefRemark: remark.trim(), chiefReviewedAt: now.toISOString(),
     events: [...x.events, ev(chief.name, 'ส่งกลับให้ทบทวน', remark.trim(), now)] }));
 }
 export function unlockAttempts(s: LmsState, role: Role, actor: { name: string; reportIds?: string[] }, enrollmentId: string, note: string, now = new Date()): LmsState {
@@ -252,7 +299,7 @@ export function unlockAttempts(s: LmsState, role: Role, actor: { name: string; r
   if (!e || e.status !== 'locked') throw new Error('ไม่พบรายการที่รอปลดล็อก');
   if (role === 'chief' && !actor.reportIds?.includes(e.employeeId)) throw new Error('ปลดล็อกได้เฉพาะลูกทีมตรงของคุณ');
   if (!note.trim()) throw new Error('ระบุเหตุผลที่ปลดล็อก');
-  return patch(s, enrollmentId, x => ({ ...x, status: 'returned', lessonDone: {}, attemptsResetAt: x.attempts.length, events: [...x.events, ev(actor.name, 'ปลดล็อกสิทธิ์สอบ (ให้ทบทวนบทเรียนใหม่)', note.trim(), now)] }));
+  return patch(s, enrollmentId, x => ({ ...x, status: 'returned', lessonDone: {}, examStartedAt: undefined, attemptsResetAt: x.attempts.length, events: [...x.events, ev(actor.name, 'ปลดล็อกสิทธิ์สอบ (ให้ทบทวนบทเรียนใหม่)', note.trim(), now)] }));
 }
 export function removeEnrollment(s: LmsState, role: Role, id: string): LmsState {
   if (role !== 'admin') throw new Error('เฉพาะผู้ดูแลระบบที่ยกเลิกการลงทะเบียนได้');
@@ -312,6 +359,11 @@ export function validateCourse(c: Course, all: Course[], forPublish = false): st
   if (!(c.passScore >= 1 && c.passScore <= 100)) errors.push('เกณฑ์ผ่านต้องอยู่ระหว่าง 1–100');
   if (!(Number.isInteger(c.maxAttempts) && c.maxAttempts >= 1 && c.maxAttempts <= 10)) errors.push('จำนวนครั้งที่สอบได้ต้องอยู่ระหว่าง 1–10');
   if (!(Number.isInteger(c.validityMonths) && c.validityMonths >= 0)) errors.push('อายุใบรับรอง (เดือน) ต้องไม่ติดลบ');
+  if (c.timeLimitMin !== undefined && !(Number.isFinite(c.timeLimitMin) && c.timeLimitMin >= 0 && c.timeLimitMin <= 600)) errors.push('เวลาทำข้อสอบต้องอยู่ระหว่าง 0 ถึง 600 นาที (0 = ไม่จำกัด)');
+  if (c.legal) {
+    if (!(c.legal.hours >= 0 && c.legal.hours <= 1000)) errors.push('ชั่วโมงอบรมตามกฎหมายต้องอยู่ระหว่าง 0 ถึง 1000');
+    if (c.legal.dsdStatus === 'approved' && !c.legal.dsdNo?.trim()) errors.push('กรมฯ เห็นชอบแล้ว: ระบุเลขที่หนังสือเห็นชอบหลักสูตร');
+  }
   c.lessons.forEach((l, i) => {
     if (!l.title.trim()) errors.push(`บทเรียนที่ ${i + 1}: ระบุชื่อ`);
     if (l.type === 'video' && forPublish && !l.videoUrl?.trim()) errors.push(`บทเรียนที่ ${i + 1}: ใส่ลิงก์วิดีโอ`);
@@ -340,10 +392,12 @@ export function validateCourse(c: Course, all: Course[], forPublish = false): st
   }
   return [...new Set(errors)];
 }
-export function emptyCourse(now = new Date()): Course {
+export interface CourseDefaults { category?: string; passScore?: number; maxAttempts?: number; validityMonths?: number; sequential?: boolean; timeLimitMin?: number; legalKind?: TrainingKind }
+export function emptyCourse(now = new Date(), d: CourseDefaults = {}): Course {
   const t = now.toISOString();
-  return { id: uid('CRS'), code: '', title: '', description: '', category: COURSE_CATEGORIES[0], department: 'ALL', skillFromLevel: 0, skillToLevel: 0, instructor: '', mandatory: false, passScore: 80, maxAttempts: 3, questionsPerExam: 0,
-    validityMonths: 12, sequential: true, prerequisiteIds: [], version: 1, status: 'draft', lessons: [], questions: [], createdAt: t, updatedAt: t, updatedBy: '' };
+  return { id: uid('CRS'), code: '', title: '', description: '', category: d.category ?? COURSE_CATEGORIES[0], department: 'ALL', skillFromLevel: 0, skillToLevel: 0, instructor: '', mandatory: false, passScore: d.passScore ?? 80, maxAttempts: d.maxAttempts ?? 3, questionsPerExam: 0,
+    timeLimitMin: d.timeLimitMin ?? 0, legal: { kind: d.legalKind ?? 'general', hours: 0, provider: 'in-house', dsdStatus: 'none' },
+    validityMonths: d.validityMonths ?? 12, sequential: d.sequential ?? true, prerequisiteIds: [], version: 1, status: 'draft', lessons: [], questions: [], createdAt: t, updatedAt: t, updatedBy: '' };
 }
 export function emptyLesson(type: LessonType): Lesson { return { id: uid('LSN'), title: '', type, durationMin: 10, objectives: [], body: '', videoUrl: '', requiredWatchPct: 90, checkpoints: [], minSeconds: type === 'article' ? 30 : 0 }; }
 export function emptyQuestion(type: QuestionType = 'single'): Question {

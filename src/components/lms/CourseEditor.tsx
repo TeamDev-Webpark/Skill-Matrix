@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, Eye, FileText, PlayCircle, Plus, Trash2, Upload } from 'lucide-react';
 import { LEVEL_LABELS, SKILL_DEPARTMENTS, SKILL_WIS } from '../../data/phase1Core';
-import { COURSE_CATEGORIES, emptyCheckpoint, emptyLesson, moveItem, validateCourse } from '../../data/lmsCore';
+import { courseHours, DSD_STATUS, emptyCheckpoint, emptyLesson, moveItem, TRAINING_KINDS, validateCourse } from '../../data/lmsCore';
+import type { CourseLegal, DsdStatus, TrainingKind } from '../../data/lmsCore';
+import { useLmsConfig } from '../../data/lmsSettings';
+import { courseCountable } from '../../data/lmsCompliance';
 import type { Checkpoint, Course, Lesson } from '../../data/lmsCore';
 import { MAX_VIDEO_MB, readVideoDuration, saveMedia, validateVideoFile } from '../../data/lmsMedia';
 import QuestionBuilder from './QuestionBuilder';
@@ -12,7 +15,7 @@ import { buttonClass, Field, inputClass, panelClass } from '../Phase1Shared';
 import { CourseStatusBadge } from './LmsShared';
 import { parseVideoSource } from './videoSource';
 
-const TABS = [['info', 'ข้อมูลหลักสูตร'], ['lessons', 'บทเรียน'], ['exam', 'แบบทดสอบ'], ['rules', 'เกณฑ์และเงื่อนไข']] as const;
+const TABS = [['info', 'ข้อมูลหลักสูตร'], ['lessons', 'บทเรียน'], ['exam', 'แบบทดสอบ'], ['rules', 'เกณฑ์และเงื่อนไข'], ['legal', 'ตามกฎหมาย กพร.']] as const;
 const iconBtn = 'inline-flex h-8 w-8 items-center justify-center rounded-lg border border-blue-200 bg-white text-slate-600 hover:bg-blue-50 disabled:opacity-30';
 
 function Toolbar({ index, count, onMove, onDelete, onCopy, label }: { index: number; count: number; onMove: (d: -1 | 1) => void; onDelete: () => void; onCopy?: () => void; label: string }) {
@@ -84,10 +87,37 @@ function LessonEditor({ lesson, index, count, open, onToggle, onChange, onMove, 
   </div>;
 }
 
+function LegalTab({ course, onChange, required, settingsLaw }: { course: Course; onChange: (l: CourseLegal) => void; required: boolean; settingsLaw: { requireDsdApproval: boolean } }) {
+  const legal: CourseLegal = course.legal ?? { kind: 'general', hours: 0, provider: 'in-house', dsdStatus: 'none' };
+  const set = (patch: Partial<CourseLegal>) => onChange({ ...legal, ...patch });
+  const verdict = courseCountable({ ...course, legal }, { law: { ...settingsLaw } } as never);
+  const auto = courseHours({ legal: { ...legal, hours: 0 }, lessons: course.lessons });
+  const radio = (active: boolean) => `rounded-lg border px-3 py-2 text-left text-sm ${active ? 'border-blue-600 bg-blue-50 font-semibold text-blue-900 ring-1 ring-blue-600' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`;
+  return <div className={`${panelClass} space-y-5 p-5`}>
+    <div className={`rounded-xl p-4 text-sm leading-6 ${verdict.ok ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
+      <p className="font-semibold">{verdict.ok ? 'หลักสูตรนี้นับเป็นผู้ผ่านการฝึกตามกฎหมายได้' : 'หลักสูตรนี้ยังไม่นับเป็นผู้ผ่านการฝึกตามกฎหมาย'}</p>
+      {!verdict.ok && <p>{verdict.reason}</p>}
+      <p className="mt-1 text-xs opacity-80">ตามคู่มือ กพร. นับเฉพาะการฝึกยกระดับฝีมือและเปลี่ยนสาขาอาชีพที่กรมฯ เห็นชอบหลักสูตรแล้ว {required ? '(ระบบตั้งให้ตรวจเงื่อนไขนี้)' : '(ปิดการตรวจเลขเห็นชอบไว้ในหน้าตั้งค่า)'}</p>
+    </div>
+    <fieldset><legend className="mb-2 text-sm font-medium text-slate-700">ประเภทการฝึก</legend>
+      <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="ประเภทการฝึก">{(Object.keys(TRAINING_KINDS) as TrainingKind[]).map(k => <button key={k} type="button" role="radio" aria-checked={legal.kind === k} className={radio(legal.kind === k)} onClick={() => set({ kind: k })}>{TRAINING_KINDS[k]}</button>)}</div></fieldset>
+    <div className="grid gap-4 md:grid-cols-2">
+      <Field label="ชั่วโมงอบรมที่รายงาน (0 = คำนวณจากความยาวบทเรียน)"><input type="number" min={0} max={1000} step={0.5} className={inputClass} value={legal.hours} onChange={e => set({ hours: Math.max(0, Number(e.target.value) || 0) })}/><p className="mt-1 text-xs text-slate-500">ตอนนี้ใช้ {legal.hours > 0 ? legal.hours : auto} ชั่วโมง{legal.hours > 0 ? '' : ' (คำนวณจากบทเรียน)'}</p></Field>
+      <Field label="รูปแบบการจัดฝึก"><select className={inputClass} value={legal.provider} onChange={e => set({ provider: e.target.value as CourseLegal['provider'] })}><option value="in-house">สถานประกอบการจัดฝึกเอง</option><option value="external">จ้างหน่วยงานภายนอกจัดฝึก</option></select></Field>
+      <Field label="สถานะความเห็นชอบหลักสูตรจาก กพร."><select className={inputClass} value={legal.dsdStatus} onChange={e => set({ dsdStatus: e.target.value as DsdStatus })}>{(Object.keys(DSD_STATUS) as DsdStatus[]).map(k => <option key={k} value={k}>{DSD_STATUS[k]}</option>)}</select></Field>
+      <Field label="เลขที่หนังสือเห็นชอบหลักสูตร"><input className={inputClass} value={legal.dsdNo ?? ''} onChange={e => set({ dsdNo: e.target.value })} placeholder="เช่น รง 0501/1234"/></Field>
+      <Field label="วันที่เห็นชอบ"><input type="date" className={inputClass} value={legal.dsdDate ?? ''} onChange={e => set({ dsdDate: e.target.value })}/></Field>
+      <Field label="วิทยากรหรือผู้รับผิดชอบหลักสูตร"><input className={inputClass} value={legal.trainerName ?? ''} onChange={e => set({ trainerName: e.target.value })}/></Field>
+    </div>
+    <p className="text-xs leading-5 text-slate-500">ข้อมูลนี้ใช้สรุปรายงานในหน้า "การปฏิบัติตามกฎหมายพัฒนาฝีมือแรงงาน" และพิมพ์บนใบรับรอง ยังไม่ได้ยืนยันว่า กพร. ยอมรับหลักสูตรออนไลน์เป็นการฝึกหรือไม่ ให้สอบถาม กพร. ก่อนยื่นขอความเห็นชอบ</p>
+  </div>;
+}
+
 export default function CourseEditor({ initial, courses, isNew, onSave, onPreview, onClose }: {
   initial: Course; courses: Course[]; isNew: boolean;
   onSave: (course: Course, publish: boolean) => void; onPreview: (course: Course) => void; onClose: () => void;
 }) {
+  const { settings } = useLmsConfig(); const categories = settings.categories;
   const [c, setC] = useState<Course>(structuredClone(initial));
   const [tab, setTab] = useState<(typeof TABS)[number][0]>('info');
   const [open, setOpen] = useState<string>(initial.lessons[0]?.id ?? '');
@@ -113,7 +143,7 @@ export default function CourseEditor({ initial, courses, isNew, onSave, onPrevie
       <div className="min-w-0 space-y-4">
         {tab === 'info' && <div className={`${panelClass} grid gap-4 p-5 md:grid-cols-2`}>
           <Field label="รหัสหลักสูตร"><input className={inputClass} value={c.code} onChange={e => set('code', e.target.value)} placeholder="เช่น LMS-010"/></Field>
-          <Field label="หมวดหมู่"><select className={inputClass} value={c.category} onChange={e => set('category', e.target.value)}>{COURSE_CATEGORIES.map(x => <option key={x}>{x}</option>)}</select></Field>
+          <Field label="หมวดหมู่"><select className={inputClass} value={c.category} onChange={e => set('category', e.target.value)}>{[...new Set([...categories, c.category])].map(x => <option key={x}>{x}</option>)}</select></Field>
           <div className="md:col-span-2"><Field label="ชื่อหลักสูตร"><input className={inputClass} value={c.title} onChange={e => set('title', e.target.value)}/></Field></div>
           <div className="md:col-span-2"><Field label="คำอธิบายหลักสูตร"><textarea rows={3} className={inputClass} value={c.description} onChange={e => set('description', e.target.value)}/></Field></div>
           <Field label="ผู้สอน / เจ้าของเนื้อหา"><input className={inputClass} value={c.instructor} onChange={e => set('instructor', e.target.value)}/></Field>
@@ -138,7 +168,9 @@ export default function CourseEditor({ initial, courses, isNew, onSave, onPrevie
             onChange={x => set('lessons', c.lessons.map(k => k.id === l.id ? x : k))} onMove={d => set('lessons', moveItem(c.lessons, i, d))} onDelete={() => { if (window.confirm(`ลบบทเรียน "${l.title || i + 1}"?`)) set('lessons', c.lessons.filter(k => k.id !== l.id)); }}/>)}
           <div className="flex gap-2">{(['article', 'video'] as const).map(t => <button key={t} className="inline-flex items-center gap-2 rounded-lg border border-dashed border-blue-300 bg-white px-4 py-2 text-sm text-blue-700 hover:bg-blue-50" onClick={() => { const l = emptyLesson(t); set('lessons', [...c.lessons, l]); setOpen(l.id); }}><Plus size={15}/>เพิ่ม{t === 'article' ? 'บทความ' : 'วิดีโอ'}</button>)}</div></div>}
         {tab === 'exam' && <QuestionBuilder questions={c.questions} passScore={c.passScore} questionsPerExam={c.questionsPerExam} onChange={q => set('questions', q)}/>}
+        {tab === 'legal' && <LegalTab course={c} onChange={legal => set('legal', legal)} required={settings.law.requireDsdApproval} settingsLaw={settings.law}/>}
         {tab === 'rules' && <div className={`${panelClass} grid gap-4 p-5 md:grid-cols-2`}>
+          <Field label="เวลาทำข้อสอบ (นาที · 0 = ไม่จำกัด)"><input type="number" min={0} max={600} className={inputClass} value={c.timeLimitMin ?? 0} onChange={e => set('timeLimitMin', Math.max(0, Number(e.target.value) || 0))}/><p className="mt-1 text-xs text-slate-500">นับถอยหลังตั้งแต่กดเริ่มสอบ หมดเวลาระบบส่งคำตอบที่ทำไว้ให้อัตโนมัติ</p></Field>
           <Field label="เกณฑ์ผ่าน (%)"><input type="number" min={1} max={100} className={inputClass} value={c.passScore} onChange={e => set('passScore', Number(e.target.value))}/></Field>
           <Field label="สอบได้สูงสุด (ครั้ง)"><input type="number" min={1} max={10} className={inputClass} value={c.maxAttempts} onChange={e => set('maxAttempts', Number(e.target.value))}/></Field>
           <Field label="จำนวนข้อที่สุ่มสอบแต่ละครั้ง (0 = ทุกข้อ)"><input type="number" min={0} className={inputClass} value={c.questionsPerExam} onChange={e => set('questionsPerExam', Math.max(0, Number(e.target.value) || 0))}/></Field>

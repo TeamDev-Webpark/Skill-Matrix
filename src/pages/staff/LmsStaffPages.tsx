@@ -1,11 +1,12 @@
+import { clock, Ring } from '../../components/lms/Timers';
 import { Can } from '../../components/Permission';
 import { Paged } from '../../components/Paged';
 import { useState } from 'react';
-import { Award, Sparkles } from 'lucide-react';
+import { Award, Clock, Sparkles } from 'lucide-react';
 import { ACTORS, bangkokYear, employeesForYear, SKILL_WIS } from '../../data/phase1Core';
 import { useSkillState } from '../../data/phase1Store';
 import { useLms, lmsActions } from '../../data/lmsStore';
-import { activeEnrollment, attemptsUsed, courseAudience, expiringSoon, isExpired, isOverdue, prerequisitesMet, progressPercent, skillFit, skillKey } from '../../data/lmsCore';
+import { activeEnrollment, attemptsUsed, courseAudience, expiringSoon, isExpired, isOverdue, lessonsDone, prerequisitesMet, progressPercent, skillFit, skillKey, studySecondsTotal } from '../../data/lmsCore';
 import type { Course, Enrollment } from '../../data/lmsCore';
 import { buttonClass, EmptyState, inputClass, Metric } from '../../components/Phase1Shared';
 import { RolePageIntro } from '../../components/RolePageIntro';
@@ -26,7 +27,7 @@ function ClassroomWithLevel({ course, enrollment, onBack }: { course: Course; en
   const level = useSkillLevel(me, course); const lms = useLms(); const skill = useSkillState();
   return <LmsClassroom course={course} enrollment={enrollment} onBack={onBack} currentLevel={level} skillStage={practicalItem(lms, skill, enrollment)?.stage}
     onLessonDone={(lessonId, info) => lmsActions.completeLesson(enrollment.id, lessonId, info)}
-    onSubmitExam={answers => lmsActions.submitExam(enrollment.id, answers)}/>;
+    onStartExam={() => lmsActions.startExam(enrollment.id)} onSubmitExam={(answers, opts) => lmsActions.submitExam(enrollment.id, answers, opts)}/>;
 }
 export function Classroom({ enrollmentId, onBack }: { enrollmentId: string; onBack: () => void }) {
   const lms = useLms();
@@ -41,14 +42,29 @@ function useMyScores() {
   return employeesForYear(state, bangkokYear()).find(e => e.id === me)?.scores ?? {};
 }
 
+function dueText(e: Enrollment) {
+  if (!e.dueDate || e.status === 'certified') return null;
+  const days = Math.round((new Date(`${e.dueDate}T00:00:00+07:00`).getTime() - Date.now()) / 86400000);
+  return days < 0 ? { text: `เลยกำหนด ${-days} วัน`, tone: 'bg-red-50 text-red-700' } : days <= 7 ? { text: `เหลือ ${days} วัน`, tone: 'bg-amber-50 text-amber-800' } : { text: `เหลือ ${days} วัน`, tone: 'bg-slate-100 text-slate-600' };
+}
 function EnrollmentCard({ e, c, onOpen }: { e: Enrollment; c: Course; onOpen: () => void }) {
-  const certified = e.status === 'certified'; const pct = progressPercent(c, e);
-  return <article className={`${card} flex flex-col gap-4 p-5 transition-shadow hover:shadow-md`}>
-    <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><p className="text-xs text-slate-500">{c.code} · {c.category}{c.mandatory && <span className="ml-2 font-semibold text-amber-700">หลักสูตรบังคับ</span>}</p><h2 className="mt-0.5 text-lg font-bold leading-snug text-slate-900">{c.title}</h2></div><EnrollmentBadge e={e}/></div>
+  const certified = e.status === 'certified'; const pct = progressPercent(c, e); const due = dueText(e);
+  const tone = certified ? 'green' : e.status === 'locked' ? 'red' : e.status === 'returned' || isOverdue(e) ? 'amber' : 'blue';
+  const label = certified ? 'ดูใบรับรอง' : e.status === 'pending-chief' || e.status === 'locked' ? 'ดูสถานะ' : lessonsDone(c, e) >= c.lessons.length ? 'ทำแบบทดสอบ' : lessonsDone(c, e) ? 'เรียนต่อ' : 'เริ่มเรียน';
+  const spent = studySecondsTotal(e);
+  return <article className={`${card} flex min-w-0 flex-col gap-4 border-l-4 p-5 transition-shadow hover:shadow-md ${{ green: 'border-l-emerald-500', red: 'border-l-red-500', amber: 'border-l-amber-400', blue: 'border-l-blue-600' }[tone]}`}>
+    <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-xs text-slate-500">{c.code} · {c.category}{c.mandatory && <span className="ml-2 font-semibold text-amber-700">บังคับ</span>}</p><h2 className="mt-0.5 line-clamp-2 min-h-11 text-lg font-bold leading-snug text-slate-900" title={c.title}>{c.title}</h2></div><EnrollmentBadge e={e}/></div>
+    <div className="flex items-center gap-4">
+      <Ring value={pct / 100} size={72} stroke={8} tone={tone}><span className="text-sm font-bold text-slate-800">{pct}%</span></Ring>
+      <dl className="grid flex-1 grid-cols-2 gap-x-4 gap-y-2 text-xs">
+        <div><dt className="text-slate-500">บทเรียน</dt><dd className="font-semibold text-slate-800">{lessonsDone(c, e)}/{c.lessons.length} บท</dd></div>
+        <div><dt className="text-slate-500">สอบแล้ว</dt><dd className="font-semibold text-slate-800">{attemptsUsed(e)}/{c.maxAttempts} ครั้ง</dd></div>
+        <div><dt className="text-slate-500">เวลาเรียนจริง</dt><dd className="font-semibold tabular-nums text-slate-800">{spent ? clock(spent) : '-'}</dd></div>
+        <div><dt className="text-slate-500">เวลาทำข้อสอบ</dt><dd className="font-semibold text-slate-800">{c.timeLimitMin ? `${c.timeLimitMin} นาที` : 'ไม่จำกัด'}</dd></div></dl></div>
     {c.skillToLevel > 0 && <p className="flex flex-wrap items-center gap-2 text-xs text-slate-600"><span className="font-semibold text-slate-700">สกิล {c.wiCode} · {c.skillType}</span><LevelChip level={c.skillFromLevel}/>→<LevelChip level={c.skillToLevel}/></p>}
-    <div><div className="mb-1.5 flex justify-between text-xs text-slate-500"><span>ความคืบหน้า</span><span className="font-semibold text-slate-700">{pct}%</span></div><ProgressBar value={pct}/></div>
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-slate-500"><div>กำหนดเสร็จ <span className={isOverdue(e) ? 'font-semibold text-red-700' : 'text-slate-700'}>{formatThaiDate(e.dueDate)}</span></div><div>สอบแล้ว <span className="text-slate-700">{attemptsUsed(e)}/{c.maxAttempts} ครั้ง</span></div>{e.assignedBy && <div className="col-span-2">มอบหมายโดย {e.assignedBy}</div>}{certified && <div className="col-span-2">ใบรับรอง {e.certificateNo} · {e.expiryDate ? `หมดอายุ ${formatThaiDate(e.expiryDate)}` : 'ไม่หมดอายุ'}</div>}</dl>
-    <Can id="list" action="edit"><button className={`${buttonClass} mt-auto self-start`} onClick={onOpen}>{certified ? 'ดูใบรับรอง' : e.status === 'pending-chief' || e.status === 'locked' ? 'ดูสถานะ' : pct > 0 ? 'เรียนต่อ' : 'เริ่มเรียน'}</button></Can>
+    <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+      <div className="min-w-0 text-xs text-slate-500">{certified ? <>ใบรับรอง {e.certificateNo}{e.expiryDate ? ` · หมดอายุ ${formatThaiDate(e.expiryDate)}` : ''}</> : due ? <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-semibold ${due.tone}`}><Clock size={12}/>กำหนด {formatThaiDate(e.dueDate)} · {due.text}</span> : e.assignedBy ? `มอบหมายโดย ${e.assignedBy}` : 'สมัครเรียนเอง'}</div>
+      <Can id="list" action="edit"><button className={buttonClass} onClick={onOpen}>{label}</button></Can></div>
   </article>;
 }
 

@@ -1,3 +1,5 @@
+import { courseCountable } from '../../data/lmsCompliance';
+import { useLmsConfig } from '../../data/lmsSettings';
 import { Can } from '../../components/Permission';
 import { Paged } from '../../components/Paged';
 import { useState } from 'react';
@@ -27,11 +29,12 @@ function Preview({ course, onClose }: { course: Course; onClose: () => void }) {
   const enrollment = state.enrollments[0];
   return <LmsClassroom preview course={state.courses[0]} enrollment={enrollment} onBack={onClose}
     onLessonDone={(lessonId, info) => setState(s => core.completeLesson(s, enrollment.id, lessonId, info))}
-    onSubmitExam={answers => { const r = core.submitExam(state, enrollment.id, answers); setState(r.state); return r.attempt; }}/>;
+    onStartExam={() => setState(s => core.startExam(s, enrollment.id))}
+    onSubmitExam={(answers, opts) => { const r = core.submitExam(state, enrollment.id, answers, new Date(), opts); setState(r.state); return r.attempt; }}/>;
 }
 
 export function AdminLmsCoursesPage() {
-  const lms = useLms();
+  const lms = useLms(); const config = useLmsConfig();
   const [editing, setEditing] = useState<{ course: Course; isNew: boolean } | null>(null);
   const [preview, setPreview] = useState<Course | null>(null);
   const [query, setQuery] = useState(''); const [status, setStatus] = useState('ALL'); const [category, setCategory] = useState('ALL');
@@ -45,15 +48,17 @@ export function AdminLmsCoursesPage() {
   const list = lms.courses.filter(c => (status === 'ALL' || c.status === status) && (category === 'ALL' || c.category === category) && `${c.code} ${c.title}`.toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="space-y-6">
     <div className="flex flex-wrap items-start justify-between gap-3"><Can id="header"><RolePageIntro title="จัดการหลักสูตรเรียนออนไลน์" description="สร้าง แก้ไข เผยแพร่ และเก็บถาวรหลักสูตร พร้อมบทเรียน วิดีโอ จุดคำถาม และคลังข้อสอบ"/></Can>
-      <Can id="create" action="create"><button className={buttonClass} onClick={() => setEditing({ course: core.emptyCourse(), isNew: true })}><Plus size={16}/>สร้างหลักสูตร</button></Can></div>
+      <Can id="create" action="create"><button className={buttonClass} onClick={() => setEditing({ course: core.emptyCourse(new Date(), { category: config.settings.defaults.category, passScore: config.settings.defaults.passScore, maxAttempts: config.settings.defaults.maxAttempts, validityMonths: config.settings.defaults.validityMonths, sequential: config.settings.defaults.sequential, timeLimitMin: config.settings.defaults.timeLimitMin, legalKind: config.settings.defaults.legalKind }), isNew: true })}><Plus size={16}/>สร้างหลักสูตร</button></Can></div>
     <Can id="metrics"><div className="grid gap-4 md:grid-cols-4"><Metric label="หลักสูตรทั้งหมด" value={lms.courses.length}/><Metric label="เผยแพร่แล้ว" value={lms.courses.filter(c => c.status === 'published').length}/><Metric label="ฉบับร่าง" value={lms.courses.filter(c => c.status === 'draft').length}/><Metric label="เก็บถาวร" value={lms.courses.filter(c => c.status === 'archived').length}/></div></Can>
     <Can id="filters"><div className="flex flex-wrap gap-3"><input aria-label="ค้นหาหลักสูตร" className={`${inputClass} max-w-sm`} placeholder="ค้นหารหัสหรือชื่อหลักสูตร" value={query} onChange={e => setQuery(e.target.value)}/>
       <select aria-label="สถานะ" className={`${inputClass} max-w-48`} value={status} onChange={e => setStatus(e.target.value)}><option value="ALL">ทุกสถานะ</option>{Object.entries(core.COURSE_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-      <select aria-label="หมวดหมู่" className={`${inputClass} max-w-56`} value={category} onChange={e => setCategory(e.target.value)}><option value="ALL">ทุกหมวดหมู่</option>{core.COURSE_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select></div></Can>
+      <select aria-label="หมวดหมู่" className={`${inputClass} max-w-56`} value={category} onChange={e => setCategory(e.target.value)}><option value="ALL">ทุกหมวดหมู่</option>{[...new Set([...config.settings.categories, ...lms.courses.map(c => c.category)])].map(c => <option key={c}>{c}</option>)}</select></div></Can>
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}{message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{message}</p>}
     {list.length === 0 ? <Can id="list"><EmptyState>ไม่พบหลักสูตร</EmptyState></Can> : <Can id="list"><Paged items={list} size={5} boxed unit="หลักสูตร" resetKey={`${query}|${status}|${category}`}>{({ rows, bar }) => <div className="space-y-3">{rows.map(c => { const s = core.courseStats(lms, c.id); return <article key={c.id} className={`${panelClass} space-y-3 p-5`}>
       <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs text-slate-500">{c.code} · {c.category} · {c.department === 'ALL' ? 'ทุกแผนก' : c.department} · เวอร์ชัน {c.version}</p><h2 className="font-bold text-slate-800">{c.title}</h2></div><div className="flex items-center gap-2">{c.mandatory && <Pill tone="amber">บังคับ</Pill>}<CourseStatusBadge c={c}/></div></div>
-      <p className="text-xs text-slate-500">{c.lessons.length} บทเรียน · {c.lessons.reduce((n, l) => n + l.durationMin, 0)} นาที · {c.questions.length} ข้อสอบ · ผ่าน {c.passScore}% · สอบ {c.maxAttempts} ครั้ง · ผู้เรียน {s.enrolled} คน · รับรองแล้ว {s.certified} คน</p>
+      <ul className="flex flex-wrap gap-2 text-xs text-slate-600" aria-label="สรุปหลักสูตร">
+        {[`${c.lessons.length} บทเรียน · ${core.courseHours(c)} ชม.`, `${c.questions.length} ข้อสอบ`, `ผ่าน ${c.passScore}%`, c.timeLimitMin ? `สอบ ${c.timeLimitMin} นาที` : 'สอบไม่จำกัดเวลา', `สอบได้ ${c.maxAttempts} ครั้ง`, `ผู้เรียน ${s.enrolled} · รับรองแล้ว ${s.certified}`].map(x => <li key={x} className="rounded-md bg-slate-100 px-2 py-1">{x}</li>)}
+        <li className={`rounded-md px-2 py-1 font-semibold ${courseCountable(c, config.settings).ok ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`} title={courseCountable(c, config.settings).reason}>{core.TRAINING_KINDS[c.legal?.kind ?? 'general']} · {core.DSD_STATUS[c.legal?.dsdStatus ?? 'none']}</li></ul>
       <div className="flex flex-wrap gap-2">
         <Can id="list" action="edit"><button className={ghost} onClick={() => setEditing({ course: structuredClone(c), isNew: false })}><Pencil size={13}/>แก้ไข</button></Can>
         <button className={ghost} disabled={!c.lessons.length} onClick={() => setPreview(c)}><Eye size={13}/>ทดลองเรียน</button>
@@ -128,12 +133,12 @@ export function AdminLmsEnrollmentsPage() {
   </div>;
 }
 export function AdminLmsReportsPage() {
-  const lms = useLms(); const today = core.bkkDate();
+  const lms = useLms(); const config = useLmsConfig(); const today = core.bkkDate();
   const rows = lms.enrollments; const certified = rows.filter(e => e.status === 'certified');
   const attempts = rows.flatMap(e => e.attempts);
   const courseRows = lms.courses.filter(c => c.status !== 'draft' || rows.some(e => e.courseId === c.id)).map(c => ({ c, s: core.courseStats(lms, c.id, today) }));
   const deptRows = SKILL_DEPARTMENTS.map(d => { const r = rows.filter(e => e.department === d); const done = r.filter(e => e.status === 'certified').length; return { d, total: r.length, done, overdue: r.filter(e => core.isOverdue(e, today)).length, rate: r.length ? Math.round(done / r.length * 100) : 0 }; });
-  const expiring = rows.filter(e => core.expiringSoon(e, 60, today) || core.isExpired(e, today));
+  const expiring = rows.filter(e => core.expiringSoon(e, config.settings.rules.expiringDays, today) || core.isExpired(e, today));
   function exportCsv() {
     downloadCsv(`lms-report-${today}.csv`, [['พนักงาน', 'รหัส', 'แผนก', 'หลักสูตร', 'รหัสหลักสูตร', 'สถานะ', 'กำหนดเสร็จ', 'เลยกำหนด', 'ครั้งที่สอบ', 'คะแนนสูงสุด', 'เลขที่ใบรับรอง', 'วันที่รับรอง', 'วันหมดอายุ'],
       ...rows.map(e => { const c = lms.courses.find(x => x.id === e.courseId); return [e.employeeName, e.employeeId, e.department, c?.title ?? '', c?.code ?? '', core.isExpired(e, today) ? 'ใบรับรองหมดอายุ' : core.ENROLLMENT_STATUS[e.status], e.dueDate ?? '', core.isOverdue(e, today) ? 'ใช่' : '', e.attempts.length, e.attempts.length ? Math.max(...e.attempts.map(a => a.score)) : '', e.certificateNo ?? '', e.certifiedAt?.slice(0, 10) ?? '', e.expiryDate ?? '']; })]);

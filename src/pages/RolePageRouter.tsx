@@ -21,6 +21,8 @@ import { StaffLmsLearningPage, StaffLmsCatalogPage, StaffLmsCertificatesPage } f
 import { ChiefLmsCertifyPage, ChiefLmsProgressPage } from './chief/LmsChiefPages';
 import ManagerLmsDashboard from './manager/LmsDashboard';
 import RolePermissionsPage from './admin/RolePermissionsPage';
+import LmsCompliancePage from './admin/LmsCompliancePage';
+import LmsSettingsPage from './admin/LmsSettingsPage';
 import { AccessScope } from '../components/Permission';
 import { allowed, initialPermissions } from '../data/permissionStore';
 import type { AccessRole } from '../data/permissionStore';
@@ -57,6 +59,7 @@ export default function RolePageRouter({page,role,access:granted,onNavigate,onSw
     'admin-skill-audit':<AdminSkillAuditPage/>, 'admin-training-audit':<AdminTrainingAuditPage/>,
     'admin-reports':<AdminReportsPage/>, 'admin-settings':<AdminSettingsPage onNavigate={onNavigate}/>,
     'admin-permissions':<RolePermissionsPage onSwitchRole={onSwitchRole}/>,
+    'admin-lms-compliance':<LmsCompliancePage canManage onNavigate={onNavigate}/>, 'admin-lms-settings':<LmsSettingsPage/>, 'manager-lms-compliance':<LmsCompliancePage/>,
   };
   return <AccessScope role={access} page={page}>{pages[page]??<EmptyState>ไม่พบหน้าที่เลือก</EmptyState>}</AccessScope>;
 }

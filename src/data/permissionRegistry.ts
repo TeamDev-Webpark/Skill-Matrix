@@ -73,6 +73,9 @@ export const PAGE_COMPONENTS: Record<string, PermComponent[]> = {
   'admin-lms-enrollments': [header, c('assign', 'ฟอร์มมอบหมายหลักสูตร', { create: 'มอบหมายหลักสูตร' }), c('learners', 'ตารางรายการผู้เรียน', { edit: 'ปลดล็อกสิทธิ์สอบ', delete: 'ยกเลิกการลงทะเบียน' })],
   'admin-lms-reports': [header, c('export', 'ปุ่มส่งออก CSV'), metrics, c('courses', 'ตารางแยกตามหลักสูตร'), c('departments', 'ตารางแยกตามแผนก'), c('expiring', 'ใบรับรองใกล้หมดอายุ')],
   'admin-settings': [header, c('reset', 'ปุ่มรีเซ็ตข้อมูล', { delete: 'รีเซ็ตข้อมูลระบบ' }), c('info', 'คำอธิบายพื้นที่ตามบทบาท'), c('table', 'ตารางหน้าที่แต่ละบทบาท')],
+  'admin-lms-compliance': [header, filters, c('export', 'ปุ่มส่งออกรายชื่อ'), c('summary', 'สรุปการปฏิบัติตามกฎหมาย'), c('deadlines', 'กำหนดการสำคัญ'), c('calc', 'วิธีคำนวณ'), c('departments', 'ความคืบหน้ารายแผนก'), c('courses', 'หลักสูตรกับเงื่อนไขตามกฎหมาย'), c('roster', 'ผู้ผ่านการฝึกที่นับได้'), c('gaps', 'ผู้ที่ยังไม่นับ'), c('excluded', 'รายการที่ยังไม่นับ'), c('external', 'ผลฝึกนอกระบบและผลทดสอบ', { create: 'เพิ่มรายการ', delete: 'ลบรายการ' })],
+  'manager-lms-compliance': [header, filters, c('export', 'ปุ่มส่งออกรายชื่อ'), c('summary', 'สรุปการปฏิบัติตามกฎหมาย'), c('deadlines', 'กำหนดการสำคัญ'), c('calc', 'วิธีคำนวณ'), c('departments', 'ความคืบหน้ารายแผนก'), c('courses', 'หลักสูตรกับเงื่อนไขตามกฎหมาย'), c('roster', 'ผู้ผ่านการฝึกที่นับได้'), c('gaps', 'ผู้ที่ยังไม่นับ'), c('excluded', 'รายการที่ยังไม่นับ'), c('external', 'ผลฝึกนอกระบบและผลทดสอบ')],
+  'admin-lms-settings': [header, c('org', 'องค์กรและใบรับรอง'), c('defaults', 'ค่าเริ่มต้นหลักสูตร'), c('rules', 'กติกาการเรียนและสอบ'), c('categories', 'หมวดหมู่หลักสูตร'), c('law', 'เกณฑ์ตามกฎหมาย'), c('headcount', 'จำนวนลูกจ้างรายเดือน'), c('save', 'แถบบันทึกการตั้งค่า', { edit: 'บันทึกหรือคืนค่าการตั้งค่า' })],
   'admin-permissions': [c('manage', 'จัดการบทบาทและสิทธิ์')],
 };
 

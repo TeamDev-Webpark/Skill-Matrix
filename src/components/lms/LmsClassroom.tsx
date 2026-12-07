@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Award, Check, CheckCircle2, ClipboardCheck, Clock, FileText, Lock, PlayCircle, Repeat, ShieldCheck, XCircle } from 'lucide-react';
-import { allLessonsDone, attemptsUsed, buildExam, gradeQuestion, isAnswered, lessonUnlocked, lessonsDone, progressPercent } from '../../data/lmsCore';
+import type { ReactNode } from 'react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Award, BookOpenCheck, Check, CheckCircle2, ClipboardCheck, Clock, FileText, Hourglass, ListChecks, Lock, PlayCircle, Repeat, ShieldCheck, Timer as TimerIcon, XCircle } from 'lucide-react';
+import { allLessonsDone, attemptsUsed, buildExam, cooldownLeftMin, courseHours, examDeadline, gradeQuestion, isAnswered, lessonUnlocked, lessonsDone, progressPercent, studySecondsTotal } from '../../data/lmsCore';
+import { useLmsConfig } from '../../data/lmsSettings';
+import { clock, ExamClock, LessonTimer, Ring, useActiveTimer, useCountdown } from './Timers';
 import type { Answer, Attempt, Course, Enrollment, Lesson, PracticalStage, Question } from '../../data/lmsCore';
 import { MediaImage } from './useMedia';
 import RichText from './RichText';
@@ -11,35 +14,41 @@ import { EnrollmentBadge, EventTimeline, SkillGoal } from './LmsShared';
 import VideoPlayer from './VideoPlayer';
 
 type View = { type: 'lesson'; index: number } | { type: 'exam' } | { type: 'status' };
-type Info = { checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number };
+type Info = { checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number; studySeconds?: number };
 type Props = {
   course: Course; enrollment: Enrollment; onBack: () => void; preview?: boolean; currentLevel?: number; skillStage?: PracticalStage;
   onLessonDone: (lessonId: string, info?: Info) => void;
-  onSubmitExam: (answers: Record<string, Answer>) => Attempt;
+  /** เริ่มจับเวลาสอบ (บันทึกเวลาเริ่มในข้อมูล) */
+  onStartExam?: () => void;
+  onSubmitExam: (answers: Record<string, Answer>, opts?: { timedOut?: boolean }) => Attempt;
 };
 const card = 'rounded-2xl border border-slate-200 bg-white shadow-sm';
 const ghostBtn = 'inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40';
 const LETTERS = ['ก', 'ข', 'ค', 'ง', 'จ', 'ฉ'];
 
-function LessonFooter({ hasPrev, isLast, done, remaining, total, onPrev, onComplete, onNext, showComplete, blocked = false }: { blocked?: boolean; hasPrev: boolean; isLast: boolean; done: boolean; remaining: number; total: number; onPrev: () => void; onComplete?: () => void; onNext: () => void; showComplete: boolean }) {
+function LessonFooter({ quiet = false, hasPrev, isLast, done, remaining, total, onPrev, onComplete, onNext, showComplete, blocked = false }: { quiet?: boolean; blocked?: boolean; hasPrev: boolean; isLast: boolean; done: boolean; remaining: number; total: number; onPrev: () => void; onComplete?: () => void; onNext: () => void; showComplete: boolean }) {
   const pct = total > 0 ? Math.min(100, Math.round(((total - remaining) / total) * 100)) : 100;
   return <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
     <button className={ghostBtn} disabled={!hasPrev} onClick={onPrev}><ArrowLeft size={16}/>บทก่อนหน้า</button>
     <div className="flex items-center gap-4">
-      {showComplete && !done && remaining > 0 && <div className="flex items-center gap-2 text-xs text-slate-500" role="status"><Clock size={14}/>อ่านต่ออีก {remaining} วินาที<span className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200"><span className="block h-full rounded-full bg-blue-600 transition-all" style={{ width: `${pct}%` }}/></span></div>}
+      {showComplete && !quiet && !done && remaining > 0 && <div className="flex items-center gap-2 text-xs text-slate-500" role="status"><Clock size={14}/>อ่านต่ออีก {remaining} วินาที<span className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200"><span className="block h-full rounded-full bg-blue-600 transition-all" style={{ width: `${pct}%` }}/></span></div>}
       {showComplete && !done && <button className={buttonClass} disabled={remaining > 0 || blocked} onClick={onComplete}><Check size={16}/>อ่านจบแล้ว · {isLast ? 'ไปทำแบบทดสอบ' : 'ไปบทถัดไป'}</button>}
       {done && <button className={buttonClass} onClick={onNext}>{isLast ? 'ไปทำแบบทดสอบ' : 'บทถัดไป'}<ArrowRight size={16}/></button>}
     </div></div>;
 }
 
-function ArticleLesson({ lesson, done, hasPrev, isLast, onPrev, onComplete, onNext }: { lesson: Lesson; done: boolean; hasPrev: boolean; isLast: boolean; onPrev: () => void; onComplete: () => void; onNext: () => void }) {
-  const [seconds, setSeconds] = useState(0); const [opened, setOpened] = useState<string[]>([]);
-  useEffect(() => { const t = window.setInterval(() => setSeconds(s => s + 1), 1000); return () => window.clearInterval(t); }, []);
+/** ครอบทุกบทเรียน: ตัวจับเวลาเรียนจริง (หยุดนับเมื่อไม่มีการใช้งาน) แสดงเหนือเนื้อหา */
+function LessonShell({ lesson, done, idleSeconds, showTimer, children }: { lesson: Lesson; done: boolean; idleSeconds: number; showTimer: boolean; children: (t: { seconds: number }) => ReactNode }) {
+  const timer = useActiveTimer(idleSeconds);
+  return <>{showTimer && <div className="mb-6"><LessonTimer seconds={timer.seconds} idle={timer.idle} required={lesson.type === 'article' ? lesson.minSeconds : 0} done={done}/></div>}{children(timer)}</>;
+}
+function ArticleLesson({ quiet, lesson, done, hasPrev, isLast, seconds, onPrev, onComplete, onNext }: { quiet: boolean; lesson: Lesson; done: boolean; hasPrev: boolean; isLast: boolean; seconds: number; onPrev: () => void; onComplete: () => void; onNext: () => void }) {
+  const [opened, setOpened] = useState<string[]>([]);
   const unread = lesson.requireOpen && !done ? (lesson.attachments ?? []).filter(a => a.kind === 'pdf' && !opened.includes(a.id)).length : 0;
   return <>{lesson.body.trim() && <RichText text={lesson.body}/>}
     {!!lesson.attachments?.length && <AttachmentViewer files={lesson.attachments} opened={opened} onOpened={id => setOpened(list => list.includes(id) ? list : [...list, id])}/>}
     {unread > 0 && <p role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">ต้องเปิดอ่านเอกสาร PDF ให้ครบก่อน เหลืออีก {unread} ไฟล์</p>}
-    <LessonFooter hasPrev={hasPrev} isLast={isLast} done={done} remaining={Math.max(0, lesson.minSeconds - seconds)} total={lesson.minSeconds} blocked={unread > 0} onPrev={onPrev} onComplete={onComplete} onNext={onNext} showComplete/></>;
+    <LessonFooter quiet={quiet} hasPrev={hasPrev} isLast={isLast} done={done} remaining={Math.max(0, lesson.minSeconds - seconds)} total={lesson.minSeconds} blocked={unread > 0} onPrev={onPrev} onComplete={onComplete} onNext={onNext} showComplete/></>;
 }
 
 const hasChoiceAt = (q: Question, i: number) => !!(q.choices[i]?.trim() || q.choiceImages?.[i]);
@@ -82,9 +91,10 @@ function CertifyTracker({ e, skill, stage }: { e: Enrollment; skill: boolean; st
     {note && <p role="status" className="text-sm text-slate-600">{note}</p>}</div>;
 }
 
-export default function LmsClassroom({ course, enrollment, onBack, onLessonDone, onSubmitExam, preview = false, skillStage, currentLevel }: Props) {
+export default function LmsClassroom({ course, enrollment, onBack, onLessonDone, onStartExam, onSubmitExam, preview = false, skillStage, currentLevel }: Props) {
+  const { settings } = useLmsConfig(); const rules = settings.rules;
   const firstOpen = course.lessons.findIndex(l => !enrollment.lessonDone[l.id]);
-  const initial: View = ['pending-chief', 'certified', 'locked'].includes(enrollment.status) ? { type: 'status' } : firstOpen < 0 ? { type: 'exam' } : { type: 'lesson', index: firstOpen };
+  const initial: View = ['pending-chief', 'certified', 'locked'].includes(enrollment.status) ? { type: 'status' } : enrollment.examStartedAt || firstOpen < 0 ? { type: 'exam' } : { type: 'lesson', index: firstOpen };
   const [view, setView] = useState<View>(initial);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const [review, setReview] = useState<{ attempt: Attempt; exam: Question[]; answers: Record<string, Answer> } | null>(null);
@@ -103,19 +113,32 @@ export default function LmsClassroom({ course, enrollment, onBack, onLessonDone,
     setError('');
     try { onLessonDone(course.lessons[index].id, info); go(index + 1); } catch (e) { setError((e as Error).message); }
   }
-  function submit() {
+  const answersRef = useRef(answers); useEffect(() => { answersRef.current = answers; });
+  function submit(timedOut = false) {
     setError('');
-    try { const snapshot = exam; const attempt = onSubmitExam(answers); setReview({ attempt, exam: snapshot, answers }); setAnswers({}); setView({ type: 'status' }); }
+    try { const snapshot = exam; const given = answersRef.current; const attempt = onSubmitExam(given, timedOut ? { timedOut: true } : undefined); setReview({ attempt, exam: snapshot, answers: given }); setAnswers({}); setView({ type: 'status' }); }
     catch (e) { setError((e as Error).message); }
   }
+  function startExam() { setError(''); try { onStartExam?.(); } catch (e) { setError((e as Error).message); } }
+  // เวลาสอบ: เริ่มจากเวลาที่บันทึกไว้ในข้อมูล รีเฟรชหน้าแล้วนับต่อ ครบเวลาส่งอัตโนมัติ
+  const examRunning = !!enrollment.examStartedAt && learning;
+  const deadline = examRunning ? examDeadline(course, enrollment) : undefined;
+  const limitSeconds = (course.timeLimitMin ?? 0) * 60;
+  const left = useCountdown(deadline, () => submit(true));
+  const [tick, setTick] = useState(0); useEffect(() => { if (!examRunning) return; const t = window.setInterval(() => setTick(x => x + 1), 1000); return () => window.clearInterval(t); }, [examRunning]);
+  const elapsed = examRunning ? Math.max(0, Math.round((Date.now() - new Date(enrollment.examStartedAt!).getTime()) / 1000)) + 0 * tick : 0;
+  const cooldown = cooldownLeftMin(enrollment, rules.retakeCooldownMin);
+  const reviewVisible = !!review && (rules.reviewAnswers === 'always' || (rules.reviewAnswers === 'after-pass' && (review.attempt.passed || enrollment.status === 'locked')));
+  const remainingMin = course.lessons.filter(l => !enrollment.lessonDone[l.id]).reduce((n, l) => n + l.durationMin, 0);
+  const nextLesson = course.lessons.findIndex(l => !enrollment.lessonDone[l.id]);
 
   type Step = { key: string; title: string; meta: string; icon: React.ReactNode; done: boolean; locked: boolean; current: boolean; onClick: () => void };
   const steps: Step[] = [
     ...course.lessons.map((l, i): Step => {
       const done = !!enrollment.lessonDone[l.id]; const locked = !done && !(learning && lessonUnlocked(course, enrollment, i));
-      return { key: l.id, title: l.title.replace(/^บทที่\s*\d+\s*[:：]\s*/, ''), meta: `${l.type === 'video' ? 'วิดีโอ' : 'บทความ'} · ${l.durationMin} นาที`, icon: l.type === 'video' ? <PlayCircle size={12}/> : <FileText size={12}/>, done, locked, current: view.type === 'lesson' && view.index === i, onClick: () => setView({ type: 'lesson', index: i }) };
+      return { key: l.id, title: l.title.replace(/^บทที่\s*\d+\s*[:：]\s*/, ''), meta: `${l.type === 'video' ? 'วิดีโอ' : 'บทความ'} · ${enrollment.lessonDone[l.id]?.studySeconds ? `เรียน ${Math.max(1, Math.round(enrollment.lessonDone[l.id].studySeconds! / 60))} นาที` : `${l.durationMin} นาที`}`, icon: l.type === 'video' ? <PlayCircle size={12}/> : <FileText size={12}/>, done, locked, current: view.type === 'lesson' && view.index === i, onClick: () => setView({ type: 'lesson', index: i }) };
     }),
-    { key: 'exam', title: 'แบบทดสอบท้ายหลักสูตร', meta: `ผ่านที่ ${course.passScore}% · สอบได้ ${course.maxAttempts} ครั้ง`, icon: <ClipboardCheck size={12}/>, done: enrollment.attempts.slice(enrollment.attemptsResetAt).some(a => a.passed), locked: !canExam && view.type !== 'exam', current: view.type === 'exam', onClick: () => { setReview(null); setView({ type: 'exam' }); } },
+    { key: 'exam', title: 'แบบทดสอบท้ายหลักสูตร', meta: `ผ่านที่ ${course.passScore}% · ${course.timeLimitMin ? `${course.timeLimitMin} นาที · ` : ''}สอบได้ ${course.maxAttempts} ครั้ง`, icon: <ClipboardCheck size={12}/>, done: enrollment.attempts.slice(enrollment.attemptsResetAt).some(a => a.passed), locked: !canExam && view.type !== 'exam', current: view.type === 'exam', onClick: () => { setReview(null); setView({ type: 'exam' }); } },
     { key: 'status', title: 'ผลและการรับรอง', meta: 'ใบรับรองจาก Chief', icon: <Award size={12}/>, done: enrollment.status === 'certified', locked: false, current: view.type === 'status', onClick: () => setView({ type: 'status' }) },
   ];
   const cur = view.type === 'lesson' ? course.lessons[view.index] : null;
@@ -134,7 +157,16 @@ export default function LmsClassroom({ course, enrollment, onBack, onLessonDone,
         </div>
         <SkillGoal course={course} current={currentLevel} tone="dark"/>
       </div>
-      <div className="mt-6 flex flex-wrap items-center gap-4"><div className="min-w-48 flex-1"><div className="mb-1.5 flex justify-between text-xs text-blue-100"><span>ความคืบหน้า</span><span className="font-semibold text-white">{pct}%</span></div><div role="progressbar" aria-label="ความคืบหน้า" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-white/20"><div className="h-full rounded-full bg-white transition-all" style={{ width: `${pct}%` }}/></div></div><EnrollmentBadge e={enrollment}/></div>
+      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-white/15 pt-5">
+        <Ring value={pct / 100} size={72} stroke={8} tone="white"><span className="text-base font-bold">{pct}%</span></Ring>
+        <dl className="grid flex-1 grid-cols-2 gap-x-6 gap-y-2 text-xs text-blue-100 sm:grid-cols-4">
+          <div><dt>เรียนแล้ว</dt><dd className="mt-0.5 text-base font-bold text-white">{lessonsDone(course, enrollment)}/{course.lessons.length} บท</dd></div>
+          <div><dt>เวลาเรียนสะสม</dt><dd className="mt-0.5 text-base font-bold tabular-nums text-white">{studySecondsTotal(enrollment) ? clock(studySecondsTotal(enrollment)) : '0:00'}</dd></div>
+          <div><dt>ที่เหลือโดยประมาณ</dt><dd className="mt-0.5 text-base font-bold text-white">{enrollment.status === 'certified' ? 'จบแล้ว' : `${remainingMin} นาที`}</dd></div>
+          <div><dt>ชั่วโมงอบรม</dt><dd className="mt-0.5 text-base font-bold text-white">{courseHours(course)} ชม.</dd></div></dl>
+        <div className="flex flex-wrap items-center gap-3"><EnrollmentBadge e={enrollment}/>
+          {learning && !examRunning && <button type="button" className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-white px-4 py-2 text-sm font-bold text-blue-900 hover:bg-blue-50" onClick={() => nextLesson >= 0 ? setView({ type: 'lesson', index: nextLesson }) : setView({ type: 'exam' })}>{nextLesson >= 0 ? <><PlayCircle size={16}/>{lessonsDone(course, enrollment) ? 'เรียนต่อ' : 'เริ่มเรียน'}</> : <><ClipboardCheck size={16}/>ไปทำแบบทดสอบ</>}</button>}</div>
+      </div>
     </header>
     {preview && <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 print:hidden">โหมดทดลองเรียนสำหรับผู้ดูแลระบบ · ผลทั้งหมดอยู่ชั่วคราวและไม่ถูกบันทึกลงระบบ</p>}
     {enrollment.status === 'returned' && enrollment.chiefRemark && <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900 print:hidden"><strong>หัวหน้าส่งกลับให้ทบทวน ({enrollment.chiefName}):</strong> {enrollment.chiefRemark} · เรียนบทเรียนใหม่แล้วสอบได้อีก {course.maxAttempts} ครั้ง</p>}
@@ -161,19 +193,29 @@ export default function LmsClassroom({ course, enrollment, onBack, onLessonDone,
           {cur.objectives.length > 0 && <section className="mb-7 mt-5 rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-5" aria-label="วัตถุประสงค์"><h3 className="mb-2 text-sm font-bold text-blue-900">เมื่อจบบทนี้ คุณจะสามารถ</h3><ul className="space-y-1.5">{cur.objectives.map((o, i) => <li key={i} className="flex gap-2.5 text-sm leading-6 text-slate-700"><CheckCircle2 size={17} className="mt-0.5 shrink-0 text-blue-600"/>{o}</li>)}</ul></section>}
           {!cur.objectives.length && <div className="mb-6"/>}
           {cur.type === 'video'
-            ? <div className="space-y-6"><VideoPlayer key={cur.id} lesson={cur} done={!!enrollment.lessonDone[cur.id]} progressKey={preview ? undefined : `${enrollment.id}:${enrollment.attemptsResetAt ? `r${enrollment.attemptsResetAt}:` : ''}${cur.id}`} onComplete={info => doneLesson(view.index, info)}/>{cur.body.trim() && <RichText text={cur.body}/>}{!!cur.attachments?.length && <AttachmentViewer files={cur.attachments} opened={[]} onOpened={() => {}}/>}
-                <LessonFooter hasPrev={view.index > 0} isLast={view.index === course.lessons.length - 1} done={!!enrollment.lessonDone[cur.id]} remaining={0} total={0} showComplete={false} onPrev={() => go(view.index - 1)} onNext={() => go(view.index + 1)}/></div>
-            : <ArticleLesson key={cur.id} lesson={cur} done={!!enrollment.lessonDone[cur.id]} hasPrev={view.index > 0} isLast={view.index === course.lessons.length - 1} onPrev={() => go(view.index - 1)} onComplete={() => doneLesson(view.index)} onNext={() => go(view.index + 1)}/>}
+            ? <LessonShell key={cur.id} lesson={cur} done={!!enrollment.lessonDone[cur.id]} idleSeconds={Math.max(rules.idleSeconds, 300)} showTimer={rules.showTimers}>{t => <div className="space-y-6"><VideoPlayer key={cur.id} lesson={cur} done={!!enrollment.lessonDone[cur.id]} progressKey={preview ? undefined : `${enrollment.id}:${enrollment.attemptsResetAt ? `r${enrollment.attemptsResetAt}:` : ''}${cur.id}`} onComplete={info => doneLesson(view.index, { ...info, studySeconds: t.seconds })}/>{cur.body.trim() && <RichText text={cur.body}/>}{!!cur.attachments?.length && <AttachmentViewer files={cur.attachments} opened={[]} onOpened={() => {}}/>}
+                <LessonFooter hasPrev={view.index > 0} isLast={view.index === course.lessons.length - 1} done={!!enrollment.lessonDone[cur.id]} remaining={0} total={0} showComplete={false} onPrev={() => go(view.index - 1)} onNext={() => go(view.index + 1)}/></div>}</LessonShell>
+            : <LessonShell key={cur.id} lesson={cur} done={!!enrollment.lessonDone[cur.id]} idleSeconds={rules.idleSeconds} showTimer={rules.showTimers}>{t => <ArticleLesson quiet={rules.showTimers} lesson={cur} done={!!enrollment.lessonDone[cur.id]} hasPrev={view.index > 0} isLast={view.index === course.lessons.length - 1} seconds={t.seconds} onPrev={() => go(view.index - 1)} onComplete={() => doneLesson(view.index, { studySeconds: t.seconds })} onNext={() => go(view.index + 1)}/>}</LessonShell>}
         </article>}
 
         {view.type === 'exam' && <section>
           <p className="text-xs font-semibold text-blue-700">แบบทดสอบท้ายหลักสูตร</p><h2 className="text-2xl font-bold text-slate-900">ทดสอบความเข้าใจ</h2>
           {!lessonsComplete ? <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">เรียนให้ครบทุกบทเรียนก่อน จึงจะทำแบบทดสอบได้</p>
             : !canExam ? <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">ตอนนี้ยังทำแบบทดสอบไม่ได้ ดูรายละเอียดที่ขั้น "ผลและการรับรอง"</p>
+            : !examRunning ? <div className="mt-5 space-y-5">
+              <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
+                { icon: ListChecks, label: 'จำนวนข้อ', value: `${exam.length} ข้อ`, note: `${exam.reduce((n, q) => n + q.points, 0)} คะแนน` },
+                { icon: ShieldCheck, label: 'เกณฑ์ผ่าน', value: `${course.passScore}%`, note: 'ตอบถูกตามคะแนนรวม' },
+                { icon: Hourglass, label: 'เวลาทำข้อสอบ', value: course.timeLimitMin ? `${course.timeLimitMin} นาที` : 'ไม่จำกัด', note: course.timeLimitMin ? 'หมดเวลาระบบส่งให้อัตโนมัติ' : 'ระบบบันทึกเวลาที่ใช้' },
+                { icon: Repeat, label: 'สิทธิ์สอบคงเหลือ', value: `${course.maxAttempts - attemptsUsed(enrollment)} ครั้ง`, note: `ใช้ไปแล้ว ${attemptsUsed(enrollment)}/${course.maxAttempts}` }].map(i => <div key={i.label} className="rounded-xl border border-slate-200 p-4"><dt className="flex items-center gap-2 text-xs text-slate-500"><i.icon size={15} className="text-blue-600" aria-hidden="true"/>{i.label}</dt><dd className="mt-1 text-xl font-bold text-slate-900">{i.value}</dd><dd className="text-xs text-slate-500">{i.note}</dd></div>)}</dl>
+              <ul className="space-y-1.5 rounded-xl bg-blue-50/60 p-4 text-sm leading-6 text-slate-700"><li className="flex gap-2"><BookOpenCheck size={16} className="mt-1 shrink-0 text-blue-600"/>เมื่อกดเริ่ม ระบบบันทึกเวลาเริ่มไว้ในข้อมูล รีเฟรชหน้าแล้วเวลายังนับต่อ</li><li className="flex gap-2"><AlertTriangle size={16} className="mt-1 shrink-0 text-amber-600"/>เมื่อส่งคำตอบแล้วจะนับเป็น 1 ครั้งของสิทธิ์สอบ{course.timeLimitMin ? ' และข้อที่ยังไม่ได้ตอบเมื่อหมดเวลาจะนับเป็นผิด' : ''}</li></ul>
+              {cooldown > 0 && <p role="status" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">ต้องรออีก {cooldown} นาทีจึงสอบซ้ำได้ (กติกาของบริษัท)</p>}
+              <button type="button" className={buttonClass} disabled={cooldown > 0} onClick={startExam}><TimerIcon size={16}/>เริ่มทำแบบทดสอบ</button></div>
             : <form onSubmit={e => { e.preventDefault(); submit(); }}>
-              <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-slate-600"><span>{exam.length} ข้อ</span><span>ผ่านที่ {course.passScore}%</span><span>ใช้สิทธิ์แล้ว {attemptsUsed(enrollment)}/{course.maxAttempts} ครั้ง</span></div>
-              <div className="sticky top-0 z-10 -mx-2 mt-4 rounded-xl bg-white/95 px-2 py-2 backdrop-blur"><div className="mb-1 flex justify-between text-xs text-slate-500"><span>ตอบแล้ว {exam.filter(qn => isAnswered(qn, answers[qn.id])).length}/{exam.length} ข้อ</span></div><div className="h-1.5 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-blue-600 transition-all" style={{ width: `${(exam.filter(qn => isAnswered(qn, answers[qn.id])).length / Math.max(1, exam.length)) * 100}%` }}/></div></div>
-              <div className="mt-4 space-y-5">{exam.map((qn, i) => <fieldset key={qn.id} className="rounded-2xl border border-slate-200 p-5"><legend className="sr-only">ข้อที่ {i + 1}</legend>
+              <div className="sticky top-0 z-20 -mx-2 mt-4 space-y-3 rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur">
+                <div className="flex flex-wrap items-center justify-between gap-3"><ExamClock left={deadline ? left : undefined} limitSeconds={limitSeconds} elapsed={elapsed} warnSeconds={rules.examWarnMin * 60}/><span className="text-sm text-slate-600">ตอบแล้ว <strong className="text-slate-900">{exam.filter(qn => isAnswered(qn, answers[qn.id])).length}/{exam.length}</strong> ข้อ</span></div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="ไปยังข้อ">{exam.map((qn, i) => <a key={qn.id} href={`#q-${qn.id}`} onClick={ev => { ev.preventDefault(); document.getElementById(`q-${qn.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }} aria-label={`ข้อ ${i + 1} ${isAnswered(qn, answers[qn.id]) ? 'ตอบแล้ว' : 'ยังไม่ได้ตอบ'}`} className={`flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-bold ${isAnswered(qn, answers[qn.id]) ? 'bg-blue-600 text-white' : 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}`}>{i + 1}</a>)}</div></div>
+              <div className="mt-4 space-y-5">{exam.map((qn, i) => <fieldset id={`q-${qn.id}`} key={qn.id} className="scroll-mt-40 rounded-2xl border border-slate-200 p-5"><legend className="sr-only">ข้อที่ {i + 1}</legend>
                 <div className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">{i + 1}</span><div className="min-w-0 flex-1 space-y-3"><p className="font-semibold leading-7 text-slate-900">{qn.text}</p>{qn.image && <MediaImage src={qn.image} alt={`ภาพประกอบข้อ ${i + 1}`} className="max-h-72"/>}<p className="flex flex-wrap gap-2 text-xs text-slate-500"><span>{qn.points} คะแนน</span>{qn.type === 'multiple' && <span className="font-semibold text-blue-700">เลือกได้หลายคำตอบ</span>}</p></div></div>
                 <QuestionInput q={qn} value={answers[qn.id]} onChange={v => setAnswers(a => ({ ...a, [qn.id]: v }))}/></fieldset>)}</div>
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5"><p className="text-xs text-slate-500">ตรวจคำตอบก่อนส่ง · เมื่อส่งแล้วจะนับเป็น 1 ครั้งของสิทธิ์สอบ</p><button className={buttonClass} disabled={exam.some(qn => !isAnswered(qn, answers[qn.id]))}>ส่งคำตอบ ({exam.filter(qn => isAnswered(qn, answers[qn.id])).length}/{exam.length})</button></div></form>}
@@ -184,17 +226,19 @@ export default function LmsClassroom({ course, enrollment, onBack, onLessonDone,
           {lastAttempt && <div className={`flex flex-wrap items-center gap-6 rounded-2xl border p-5 ${lastAttempt.passed ? 'border-emerald-200 bg-emerald-50/60' : 'border-red-200 bg-red-50/60'}`}>
             <ScoreRing score={lastAttempt.score} pass={lastAttempt.passed}/>
             <div className="min-w-0 flex-1"><p className="text-lg font-bold text-slate-900">{lastAttempt.passed ? 'ยินดีด้วย คุณสอบผ่านแล้ว' : 'ยังไม่ผ่านเกณฑ์ในครั้งนี้'}</p>
-              <p className="mt-1 text-sm leading-6 text-slate-600">ตอบถูก {lastAttempt.correct} จาก {lastAttempt.total} ข้อ · เกณฑ์ผ่าน {course.passScore}% · {lastAttempt.passed ? 'ผลถูกส่งให้ Chief รับรองแล้ว' : enrollment.status === 'locked' ? 'ใช้สิทธิ์สอบครบแล้ว ติดต่อ Chief เพื่อปลดล็อก' : `เหลือสิทธิ์สอบอีก ${course.maxAttempts - attemptsUsed(enrollment)} ครั้ง`}</p>
+              <p className="mt-1 text-sm leading-6 text-slate-600">{lastAttempt.timedOut && <strong className="mr-1 text-red-700">หมดเวลา</strong>}ตอบถูก {lastAttempt.correct} จาก {lastAttempt.total} ข้อ{lastAttempt.durationSec !== undefined && ` · ใช้เวลา ${clock(lastAttempt.durationSec)}`} · เกณฑ์ผ่าน {course.passScore}% · {lastAttempt.passed ? 'ผลถูกส่งให้ Chief รับรองแล้ว' : enrollment.status === 'locked' ? 'ใช้สิทธิ์สอบครบแล้ว ติดต่อ Chief เพื่อปลดล็อก' : `เหลือสิทธิ์สอบอีก ${course.maxAttempts - attemptsUsed(enrollment)} ครั้ง`}</p>
               {canExam && <button className={`${buttonClass} mt-3`} onClick={() => { setReview(null); setView({ type: 'exam' }); }}><Repeat size={16}/>สอบอีกครั้ง</button>}</div></div>}
           {(enrollment.status === 'pending-chief' || enrollment.status === 'certified' || lastAttempt?.passed) && <CertifyTracker e={enrollment} skill={course.skillToLevel > 0 && !!course.wiCode} stage={skillStage}/>}
           {enrollment.status === 'pending-chief' && <p className="rounded-xl bg-blue-50 p-4 text-sm leading-6 text-blue-900">Chief จะตรวจผลและรับรองให้ เมื่อรับรองแล้วใบรับรองจะแสดงที่หน้านี้และเมนู "ใบรับรองของฉัน" ทันที</p>}
           {enrollment.status === 'locked' && <p className="rounded-xl bg-red-50 p-4 text-sm leading-6 text-red-800">ใช้สิทธิ์สอบครบ {course.maxAttempts} ครั้งแล้ว ติดต่อ Chief เพื่อปลดล็อกสิทธิ์ และทบทวนบทเรียนอีกครั้ง</p>}
           {learning && !lastAttempt && <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600">{canExam ? 'เรียนครบแล้ว พร้อมทำแบบทดสอบท้ายหลักสูตร' : `เรียนแล้ว ${lessonsDone(course, enrollment)}/${course.lessons.length} บท`}</p>}
           {enrollment.status === 'certified' && <LmsCertificate course={course} enrollment={enrollment}/>}
-          {review && <div className="print:hidden"><h3 className="mb-3 text-sm font-bold text-slate-800">เฉลยและคำอธิบาย</h3><ol className="space-y-2">{review.exam.map((qn, i) => { const earned = gradeQuestion(qn, review.answers[qn.id]); const full = earned === qn.points; return <li key={qn.id}><details className="group rounded-xl border border-slate-200 bg-white open:shadow-sm" open={!full}><summary className="flex cursor-pointer list-none items-start gap-3 p-3.5 text-sm">{full ? <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600"/> : earned > 0 ? <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-amber-500"/> : <XCircle size={18} className="mt-0.5 shrink-0 text-red-600"/>}<span className="flex-1 font-medium text-slate-800">{i + 1}. {qn.text || '(คำถามเป็นรูปภาพ)'}</span><span className="shrink-0 text-xs font-semibold text-slate-500">{earned}/{qn.points}</span></summary>
+          {studySecondsTotal(enrollment) > 0 && <dl className="grid gap-3 sm:grid-cols-3 print:hidden">{[['เวลาเรียนจริงรวม', clock(studySecondsTotal(enrollment))], ['ชั่วโมงอบรมของหลักสูตร', `${courseHours(course)} ชม.`], ['สอบแล้ว', `${attemptsUsed(enrollment)}/${course.maxAttempts} ครั้ง`]].map(([k, v]) => <div key={k} className="rounded-xl border border-slate-200 p-4"><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-1 text-xl font-bold tabular-nums text-slate-900">{v}</dd></div>)}</dl>}
+          {review && !reviewVisible && <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600 print:hidden">บริษัทตั้งค่าไม่แสดงเฉลยในขั้นนี้</p>}
+          {reviewVisible && review && <div className="print:hidden"><h3 className="mb-3 text-sm font-bold text-slate-800">เฉลยและคำอธิบาย</h3><ol className="space-y-2">{review.exam.map((qn, i) => { const earned = gradeQuestion(qn, review.answers[qn.id]); const full = earned === qn.points; return <li key={qn.id}><details className="group rounded-xl border border-slate-200 bg-white open:shadow-sm" open={!full}><summary className="flex cursor-pointer list-none items-start gap-3 p-3.5 text-sm">{full ? <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-600"/> : earned > 0 ? <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-amber-500"/> : <XCircle size={18} className="mt-0.5 shrink-0 text-red-600"/>}<span className="flex-1 font-medium text-slate-800">{i + 1}. {qn.text || '(คำถามเป็นรูปภาพ)'}</span><span className="shrink-0 text-xs font-semibold text-slate-500">{earned}/{qn.points}</span></summary>
             <div className="space-y-2 border-t border-slate-100 px-4 py-3 text-sm leading-6">{qn.image && <MediaImage src={qn.image} alt="" className="max-h-40"/>}<p className={full ? 'text-emerald-700' : 'text-red-700'}>คุณตอบ: {answerText(qn, review.answers[qn.id])}</p>{!full && <p className="text-emerald-700">เฉลย: {correctText(qn)}</p>}{qn.explanation && <p className="text-slate-500">{qn.explanation}</p>}</div></details></li>; })}</ol></div>}
           <details className="rounded-xl border border-slate-200 print:hidden"><summary className="cursor-pointer p-3.5 text-sm font-semibold text-slate-700">ประวัติการสอบและบันทึกการดำเนินการ</summary><div className="space-y-5 border-t border-slate-100 p-4">
-            {enrollment.attempts.length ? <table className="w-full text-sm"><thead className="text-left text-xs text-slate-500"><tr><th className="py-1">ครั้งที่</th><th>คะแนน</th><th>ผล</th></tr></thead><tbody>{enrollment.attempts.map((a, i) => <tr key={i} className="border-t border-slate-100"><td className="py-1.5">{i + 1}</td><td>{a.score}% ({a.correct}/{a.total})</td><td className={a.passed ? 'text-emerald-700' : 'text-red-700'}>{a.passed ? 'ผ่าน' : 'ไม่ผ่าน'}</td></tr>)}</tbody></table> : <p className="text-sm text-slate-500">ยังไม่เคยสอบ</p>}
+            {enrollment.attempts.length ? <table className="w-full text-sm"><thead className="text-left text-xs text-slate-500"><tr><th className="py-1">ครั้งที่</th><th>คะแนน</th><th>เวลาที่ใช้</th><th>ผล</th></tr></thead><tbody>{enrollment.attempts.map((a, i) => <tr key={i} className="border-t border-slate-100"><td className="py-1.5">{i + 1}</td><td>{a.score}% ({a.correct}/{a.total})</td><td className="tabular-nums">{a.durationSec !== undefined ? clock(a.durationSec) : '-'}</td><td className={a.passed ? 'text-emerald-700' : 'text-red-700'}>{a.passed ? 'ผ่าน' : a.timedOut ? 'หมดเวลา' : 'ไม่ผ่าน'}</td></tr>)}</tbody></table> : <p className="text-sm text-slate-500">ยังไม่เคยสอบ</p>}
             <EventTimeline events={enrollment.events}/></div></details>
         </section>}
       </section>

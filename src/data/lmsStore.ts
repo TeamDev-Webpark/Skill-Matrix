@@ -10,9 +10,11 @@ import { addDemoHistory } from './lmsDemoHistory';
 import { addDemoCourses } from './lmsDemoCourses';
 import { addDemoPractical } from './lmsDemoPractical';
 import { addDemoMediaCourses } from './lmsDemoMedia';
+import { getLmsSettings } from './lmsSettings';
+import { addDemoLegal } from './lmsDemoLegal';
 
 const KEY = 'skillmatrix.lms.v1';
-const REVISION = 7;
+const REVISION = 8;
 const listeners = new Set<() => void>();
 let error = '';
 let state: LmsState = { courses: [], enrollments: [] };
@@ -30,17 +32,17 @@ function load(): LmsState {
           const courses = data.courses.map((c: Course) => ({ ...c, questions: c.questions.map(core.normalizeQuestion), skillFromLevel: c.skillFromLevel ?? seed.find(s => s.id === c.id)?.skillFromLevel ?? 0, skillToLevel: c.skillToLevel ?? seed.find(s => s.id === c.id)?.skillToLevel ?? 0, wiCode: c.wiCode ?? seed.find(s => s.id === c.id)?.wiCode, skillType: c.skillType ?? seed.find(s => s.id === c.id)?.skillType }));
           next = addDemoHistory({ courses, enrollments: data.enrollments });
         }
-        next = addDemoMediaCourses(addDemoPractical(addDemoCourses(next))); // v5: หลักสูตรตัวอย่าง · v6: ฉากประเมินหน้างาน · v7: หลักสูตรสื่อครบ
+        next = addDemoLegal(addDemoMediaCourses(addDemoPractical(addDemoCourses(next)))); // v5: หลักสูตรตัวอย่าง · v6: ฉากประเมินหน้างาน · v7: หลักสูตรสื่อครบ
         localStorage.setItem(KEY, JSON.stringify({ revision: REVISION, ...next }));
         return next;
       }
       return { courses: data.courses, enrollments: data.enrollments };
     }
-    const fresh = addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed())));
+    const fresh = addDemoLegal(addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed()))));
     localStorage.setItem(KEY, JSON.stringify({ revision: REVISION, ...fresh }));
     return fresh;
   } catch {
-    try { const fresh = addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed()))); localStorage.setItem(KEY, JSON.stringify({ revision: REVISION, ...fresh })); return fresh; }
+    try { const fresh = addDemoLegal(addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed())))); localStorage.setItem(KEY, JSON.stringify({ revision: REVISION, ...fresh })); return fresh; }
     catch { error = 'อ่านข้อมูลระบบเรียนออนไลน์ไม่ได้ กรุณาตรวจสอบข้อมูลในเบราว์เซอร์'; return { courses: [], enrollments: [] }; }
   }
 }
@@ -72,9 +74,11 @@ export const lmsActions = {
     update(s => people.reduce((acc, p) => { try { return core.enroll(acc, p, courseId, who(role), { dueDate }); } catch (e) { skipped.push(`${p.name}: ${(e as Error).message}`); return acc; } }, s));
     return skipped;
   },
-  completeLesson: (enrollmentId: string, lessonId: string, info?: { checkpointCorrect?: number; checkpointTotal?: number }) => update(s => core.completeLesson(s, enrollmentId, lessonId, info)),
-  submitExam: (enrollmentId: string, answers: Record<string, Answer>) => { let attempt!: core.Attempt; update(s => { const r = core.submitExam(s, enrollmentId, answers); attempt = r.attempt; return r.state; }); return attempt; },
-  certify: (id: string, approve: boolean, remark: string) => update(s => core.certifyResult(s, 'chief', chiefActor(), id, approve, remark)),
+  completeLesson: (enrollmentId: string, lessonId: string, info?: { checkpointCorrect?: number; checkpointTotal?: number; watchedPct?: number; studySeconds?: number }) => update(s => core.completeLesson(s, enrollmentId, lessonId, info)),
+  /** เริ่มจับเวลาทำแบบทดสอบ (เก็บเวลาเริ่มไว้ในข้อมูล) */
+  startExam: (enrollmentId: string) => update(s => core.startExam(s, enrollmentId, new Date(), { cooldownMin: getLmsSettings().rules.retakeCooldownMin })),
+  submitExam: (enrollmentId: string, answers: Record<string, Answer>, opts: { timedOut?: boolean } = {}) => { let attempt!: core.Attempt; update(s => { const r = core.submitExam(s, enrollmentId, answers, new Date(), { ...opts, cooldownMin: getLmsSettings().rules.retakeCooldownMin }); attempt = r.attempt; return r.state; }); return attempt; },
+  certify: (id: string, approve: boolean, remark: string) => update(s => core.certifyResult(s, 'chief', chiefActor(), id, approve, remark, new Date(), getLmsSettings().org.docPrefix.trim() || 'CERT')),
   unlock: (role: 'chief' | 'admin', id: string, note: string) => update(s => core.unlockAttempts(s, role, role === 'chief' ? chiefActor() : ACTORS.admin, id, note)),
   recordPractical: (id: string, input: { score: number; note: string; observedOn: string }) => {
     const sent = state.enrollments.find(x => x.id === id)?.proposal?.adjustmentId;
@@ -101,7 +105,7 @@ export const lmsActions = {
   duplicateCourse: (id: string) => update(s => core.duplicateCourse(s, 'admin', ACTORS.admin.name, id)),
   deleteCourse: (id: string) => { update(s => core.deleteCourse(s, 'admin', id)); void gcMedia(collectMediaRefs(state.courses)); },
   /** เรียกหลังรีเซ็ตคะแนนสกิล เพื่อให้ฉากที่รอ Manager ถูกสร้างคู่กันใหม่ */
-  resetDemo: () => { update(() => addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed())))); seedDemoProposals(); },
+  resetDemo: () => { update(() => addDemoLegal(addDemoMediaCourses(addDemoPractical(addDemoHistory(lmsSeed()))))); seedDemoProposals(); },
 };
 
 /** ฉากสาธิต "รอ Manager ยืนยัน" และ "Manager ไม่ยืนยัน": เสนอผ่านขั้นตอนจริงครั้งเดียว (มี proposal แล้วจะไม่ทำซ้ำ) */

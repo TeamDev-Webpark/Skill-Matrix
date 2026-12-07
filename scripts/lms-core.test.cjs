@@ -294,3 +294,53 @@ test('media demo courses are publishable, reference files that exist and survive
   assert.deepEqual([...refs].sort(),['idb:img','idb:pdf','idb:v']);
   assert.equal(addDemoMediaCourses(next).courses.length,next.courses.length);
 });
+
+test('compliance: DSD guide examples (required headcount, contribution, late surcharge months)',()=>{
+  const {complianceReport,monthsLate}=load(path.resolve('src/data/lmsCompliance.ts'));
+  const {defaultSettings}=load(path.resolve('src/data/lmsSettings.ts'));
+  const s=defaultSettings();
+  // ตัวอย่างที่ 1 ในคู่มือ: 100,105,112,95,102,95,98,109,110,110,97,113 -> 1,246/12=103 -> x50% = 51
+  s.law.monthlyHeadcount['2015']=[100,105,112,95,102,95,98,109,110,110,97,113];
+  const people=Array.from({length:113},(_,i)=>({id:'E'+i,name:'n'+i,department:'QC'}));
+  const r=complianceReport({year:2015,today:'2016-01-10',employees:people,lms:{courses:[],enrollments:[]},external:[],settings:s});
+  assert.equal(r.average,103);assert.equal(r.required,51);assert.equal(r.monthsCounted,12);
+  // ไม่ได้ฝึกเลย: 9,000 x 51 x 12 / 100 = 55,080
+  assert.equal(r.base,9000);assert.equal(r.contribution,55080);
+  // ตัวอย่างที่ 2: ถึง 100 คนตั้งแต่ มิ.ย. (7 เดือน) 743/7=106 -> 53
+  s.law.monthlyHeadcount['2015']=[75,74,76,75,87,101,95,120,118,99,111,99].map((v,i)=>i<5?v:[101,95,120,118,99,111,99][i-5]);
+  const r2=complianceReport({year:2015,today:'2016-01-10',employees:people,lms:{courses:[],enrollments:[]},external:[],settings:s});
+  assert.equal(r2.monthsCounted,7);assert.equal(r2.required,53);
+  // ขาด 28 คน 7 เดือน = 9,000 x 28 x 7 / 100 = 17,640
+  const part=complianceReport({year:2015,today:'2016-01-10',employees:people,lms:{courses:[],enrollments:[]},external:Array.from({length:25},(_,i)=>({id:'X'+i,employeeId:'E'+i,kind:'skill-test',title:'t',date:'2015-05-01',hours:0,createdBy:''})),settings:s});
+  assert.equal(part.trained,25);assert.equal(part.shortfall,28);assert.equal(part.contribution,17640);
+  // เงินเพิ่มล่าช้า (ตัวอย่างในคู่มือ): 14 เม.ย. ไม่ถึง 15 วัน = 0 · 15 เม.ย. = 1 · 14 พ.ค. = 1 · 15 พ.ค. = 2
+  assert.deepEqual(['2016-03-31','2016-04-14','2016-04-15','2016-05-14','2016-05-15'].map(d=>monthsLate('2016-03-31',d)),[0,0,1,1,2]);
+});
+test('compliance: counts each employee once, requires DSD approval, skips exempt employers',()=>{
+  const {complianceReport,courseCountable}=load(path.resolve('src/data/lmsCompliance.ts'));
+  const {defaultSettings}=load(path.resolve('src/data/lmsSettings.ts'));
+  const s=defaultSettings();const people=Array.from({length:120},(_,i)=>({id:'E'+i,name:'n'+i,department:'QC'}));
+  const course=(id,legal)=>({id,title:id,lessons:[{durationMin:90}],legal});
+  const enr=(id,courseId)=>({id,courseId,employeeId:'E1',employeeName:'n1',status:'certified',certifiedAt:'2026-05-01T03:00:00Z'});
+  const lms={courses:[course('A',{kind:'upskill',hours:0,dsdStatus:'approved',dsdNo:'1/2569'}),course('B',{kind:'reskill',hours:4,dsdStatus:'approved',dsdNo:'2/2569'}),course('C',{kind:'upskill',hours:2,dsdStatus:'none'}),course('D',{kind:'general',hours:2,dsdStatus:'approved',dsdNo:'x'})],enrollments:[enr('1','A'),enr('2','B'),enr('3','C'),enr('4','D')]};
+  const r=complianceReport({year:2026,today:'2026-06-01',employees:people,lms,external:[],settings:s});
+  assert.equal(r.trained,1);assert.equal(r.counted[0].hours,5.5);                 // 1.5 + 4 ชั่วโมง นับ 1 คน
+  assert.equal(r.excluded.length,1);assert.match(r.excluded[0].reason,/ยังไม่ได้ยื่น/);
+  assert.equal(r.required,60);assert.equal(r.shortfall,59);
+  s.law.requireDsdApproval=false;assert.equal(complianceReport({year:2026,today:'2026-06-01',employees:people,lms,external:[],settings:s}).trained,1);assert.ok(courseCountable(lms.courses[2],s).ok);
+  s.law.exempt=true;const ex=complianceReport({year:2026,today:'2026-06-01',employees:people,lms,external:[],settings:s});assert.equal(ex.required,0);assert.equal(ex.contribution,0);
+  s.law.exempt=false;assert.equal(complianceReport({year:2026,today:'2026-06-01',employees:people.slice(0,99),lms,external:[],settings:s}).inScope,false);   // ต่ำกว่า 100 คน
+});
+test('exam timer: start is persisted, time limit marks late submissions, cooldown blocks retakes',()=>{
+  const c={...lmsSeed(now).courses.find(x=>x.id==='CRS-SAFETY'),timeLimitMin:10};
+  let s={courses:[c],enrollments:[]};
+  s=core.enroll(s,staff,'CRS-SAFETY',{role:'staff',name:staff.name},{},now);const id=s.enrollments[0].id;s=learnAll(s,id);
+  s=core.startExam(s,id,now);assert.equal(s.enrollments[0].examStartedAt,now.toISOString());
+  assert.equal(core.startExam(s,id,new Date(now.getTime()+60000)).enrollments[0].examStartedAt,now.toISOString(),'เริ่มซ้ำไม่รีเซ็ตเวลา');
+  const late=new Date(now.getTime()+12*60000);
+  const r=core.submitExam(s,id,{},late);                                            // ไม่ตอบเลยและเกินเวลา = ส่งได้แต่เป็นหมดเวลา
+  assert.equal(r.attempt.timedOut,true);assert.equal(r.attempt.score,0);assert.equal(r.attempt.durationSec,600);assert.equal(r.state.enrollments[0].examStartedAt,undefined);
+  assert.throws(()=>core.submitExam(s,id,{},new Date(now.getTime()+5*60000)),/ตอบให้ครบ/,'ยังไม่หมดเวลาต้องตอบครบ');
+  assert.throws(()=>core.startExam(r.state,id,new Date(late.getTime()+60000),{cooldownMin:30}),/ต้องรออีก/);
+  assert.doesNotThrow(()=>core.startExam(r.state,id,new Date(late.getTime()+31*60000),{cooldownMin:30}));
+});
